@@ -1,16 +1,56 @@
 $ErrorActionPreference = "Stop"
 
-$configPath = "configs/sft_lora_local_3060.yaml"
-$outputDir = "finetuned/sft_local_3060"
+$repositoryRoot = Split-Path -Parent $PSScriptRoot
+$configPath = Join-Path $repositoryRoot "configs\sft_lora_local_3060.yaml"
+$outputDir = Join-Path $repositoryRoot "finetuned\sft_local_3060"
 
-Write-Host "Checking llamafactory-cli in the active PowerShell environment..."
+Set-Location -LiteralPath $repositoryRoot
 
-$llamaFactoryCommand = Get-Command llamafactory-cli -ErrorAction SilentlyContinue
-if ($null -eq $llamaFactoryCommand) {
-    throw "llamafactory-cli was not found. Activate the correct Python virtual environment before running this script."
+Write-Host "Checking the active Python environment..."
+
+$pythonCommand = Get-Command python -ErrorAction SilentlyContinue
+if ($null -eq $pythonCommand) {
+    throw "Python was not found on PATH. Activate the training virtual environment before running this script."
 }
 
-Write-Host "Found llamafactory-cli at: $($llamaFactoryCommand.Source)"
+$pythonPath = $pythonCommand.Source
+Write-Host "Using Python: $pythonPath"
+
+$pythonVersion = & $pythonPath --version 2>&1
+if ($LASTEXITCODE -ne 0) {
+    throw "Unable to execute Python from: $pythonPath"
+}
+
+Write-Host "Python version: $pythonVersion"
+
+$llamaFactoryCli = Get-Command llamafactory-cli -ErrorAction SilentlyContinue
+$useModuleFallback = $false
+
+if ($null -eq $llamaFactoryCli) {
+    Write-Host "llamafactory-cli was not found on PATH. Checking the active Python environment for the llamafactory package..."
+
+    & $pythonPath -c "import llamafactory" 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        throw @"
+LLaMA-Factory is not available in the active Python environment.
+
+Activate the environment where LLaMA-Factory is installed, or install it into this
+environment. For example:
+
+    pip install llamafactory
+
+After installation, verify it with:
+
+    llamafactory-cli version
+"@
+    }
+
+    $useModuleFallback = $true
+    Write-Host "Found the llamafactory package. Using: python -m llamafactory.cli"
+}
+else {
+    Write-Host "Found llamafactory-cli at: $($llamaFactoryCli.Source)"
+}
 
 Write-Host ""
 Write-Host "Checking NVIDIA GPU and VRAM information..."
@@ -20,25 +60,32 @@ if ($null -eq $nvidiaSmiCommand) {
     throw "nvidia-smi was not found. Install the NVIDIA driver or ensure nvidia-smi is available on PATH."
 }
 
-& nvidia-smi
+& $nvidiaSmiCommand.Source
 if ($LASTEXITCODE -ne 0) {
     throw "nvidia-smi failed with exit code $LASTEXITCODE."
 }
 
 Write-Host ""
 Write-Host "Detected GPU memory:"
-& nvidia-smi "--query-gpu=name,memory.total" "--format=csv,noheader,nounits"
+& $nvidiaSmiCommand.Source "--query-gpu=name,memory.total" "--format=csv,noheader,nounits"
 if ($LASTEXITCODE -ne 0) {
     throw "Unable to query GPU memory with nvidia-smi."
 }
 
-if (-not (Test-Path -LiteralPath $configPath)) {
+if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
     throw "Training configuration was not found: $configPath"
 }
 
 Write-Host ""
 Write-Host "Starting local SFT smoke training..."
-& llamafactory-cli train $configPath
+
+if ($useModuleFallback) {
+    & $pythonPath -m llamafactory.cli train $configPath
+}
+else {
+    & $llamaFactoryCli.Source train $configPath
+}
+
 $trainingExitCode = $LASTEXITCODE
 
 if ($trainingExitCode -ne 0) {
@@ -60,7 +107,9 @@ if (-not (Test-Path -LiteralPath $adapterConfigPath -PathType Leaf)) {
 
 if ($missingArtifacts.Count -gt 0) {
     Write-Error "Training completed, but the expected LoRA adapter artifacts were not generated:"
-    $missingArtifacts | ForEach-Object { Write-Error "  $_" }
+    $missingArtifacts | ForEach-Object {
+        Write-Error "  $_"
+    }
     exit 1
 }
 
