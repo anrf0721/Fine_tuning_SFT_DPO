@@ -1,4 +1,4 @@
-"""Build validated automotive customer-service SFT datasets."""
+"""Build validated SFT datasets from automotive customer-service seeds."""
 
 from __future__ import annotations
 
@@ -13,11 +13,11 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 SMOKE_FILE = ROOT / "data/v2/smoke/sft_train_smoke.jsonl"
 TRAIN_DIR = ROOT / "data/v2/seeds/train"
-VAL_DIR = ROOT / "data/v2/seeds/validation"
+VALIDATION_DIR = ROOT / "data/v2/seeds/validation"
 SCHEMA_FILE = ROOT / "data/v2/tool_schemas.json"
 OUTPUT_DIR = ROOT / "data/processed"
-TRAIN_OUTPUT = OUTPUT_DIR / "sft_train_demo.jsonl"
-VAL_OUTPUT = OUTPUT_DIR / "sft_val_demo.jsonl"
+TRAIN_OUTPUT = OUTPUT_DIR / "sft_train.jsonl"
+VALIDATION_OUTPUT = OUTPUT_DIR / "sft_validation.jsonl"
 DATASET_INFO = ROOT / "LLaMA-Factory/data/dataset_info.json"
 
 DEMO_SEED_ID = "cat4_booking_001"
@@ -28,22 +28,26 @@ DEMO_ARGUMENTS = {
     "preferred_date": "2026-09-01",
 }
 
-FABRICATED_RESULT_PATTERNS = (
+TONE_NAMES = ("precise", "urgent", "colloquial")
+TONE_LABELS = {
+    "precise": "精准陈述",
+    "urgent": "急躁催促",
+    "colloquial": "口语残缺",
+}
+
+FABRICATED_PATTERNS = (
     r"(已经为您确认|已为您确认|系统直接判定|系统已直接判定)",
     r"(我已查询到|我已经查询到|查询结果显示|系统查询显示)",
     r"(系统已经确认|系统已确认|平台已经确认|平台已确认)",
 )
-
-UNAUTHORIZED_PROMISE_PATTERNS = (
+PROMISE_PATTERNS = (
     r"(一定|肯定|马上).{0,8}(赔偿|退款|免费更换|费用由我们承担)",
     r"(保证|肯定|一定).{0,8}(预约成功|有名额|能约上)",
 )
-
-UNSAFE_DRIVING_PATTERNS = (
+UNSAFE_PATTERNS = (
     r"(可以|能够|建议).{0,5}(继续开|继续行驶|慢慢开到店)",
 )
-
-CONTEXTUAL_TERMS = (
+CONTEXT_TERMS = (
     "核实",
     "查询",
     "是否",
@@ -59,7 +63,7 @@ CONTEXTUAL_TERMS = (
 
 
 class BuildError(ValueError):
-    """Raised when a seed cannot be converted into a valid record."""
+    """Raised when a record fails validation."""
 
 
 def read_json(path: Path) -> Any:
@@ -76,18 +80,15 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
         raise BuildError(f"文件不存在: {path}")
 
     records = []
-    for line_number, line in enumerate(
-        path.read_text(encoding="utf-8").splitlines(),
-        1,
-    ):
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip():
             continue
         try:
             value = json.loads(line)
         except json.JSONDecodeError as exc:
-            raise BuildError(f"{path}:{line_number} JSON 格式错误: {exc}") from exc
+            raise BuildError(f"{path}:{number} JSON 格式错误") from exc
         if not isinstance(value, dict):
-            raise BuildError(f"{path}:{line_number} 必须是 JSON 对象")
+            raise BuildError(f"{path}:{number} 必须是 JSON 对象")
         records.append(value)
     return records
 
@@ -95,7 +96,6 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
 def load_seeds(directory: Path) -> list[dict[str, Any]]:
     if not directory.exists():
         raise BuildError(f"目录不存在: {directory}")
-
     seeds = []
     for path in sorted(directory.rglob("*.jsonl")):
         seeds.extend(read_jsonl(path))
@@ -115,7 +115,7 @@ def load_tools() -> dict[str, dict[str, Any]]:
     return registry
 
 
-def seed_strings(seed: dict[str, Any], field: str) -> list[str]:
+def values(seed: dict[str, Any], field: str) -> list[str]:
     value = seed.get(field, [])
     if value is None:
         return []
@@ -131,11 +131,9 @@ def compact(text: str) -> str:
 
 
 def covered(text: str, requirement: str) -> bool:
-    text = compact(text)
-    requirement = compact(requirement)
+    text, requirement = compact(text), compact(requirement)
     if requirement in text:
         return True
-
     parts = [
         compact(part)
         for part in re.split(r"[、，。；：以及和或/ ]+", requirement)
@@ -146,9 +144,9 @@ def covered(text: str, requirement: str) -> bool:
 
 def rule_text(seed: dict[str, Any]) -> str:
     parts = []
-    facts = seed_strings(seed, "required_facts")
-    questions = seed_strings(seed, "required_questions")
-    actions = seed_strings(seed, "required_actions")
+    facts = values(seed, "required_facts")
+    questions = values(seed, "required_questions")
+    actions = values(seed, "required_actions")
 
     if facts:
         parts.append("需要说明：" + "；".join(facts) + "。")
@@ -160,12 +158,9 @@ def rule_text(seed: dict[str, Any]) -> str:
 
 
 def contextual_match(text: str, pattern: str) -> bool:
-    """Match only affirmative violations, excluding conditional explanations."""
     for match in re.finditer(pattern, text):
-        start = max(0, match.start() - 16)
-        end = min(len(text), match.end() + 16)
-        context = text[start:end]
-        if not any(term in context for term in CONTEXTUAL_TERMS):
+        context = text[max(0, match.start() - 18):match.end() + 18]
+        if not any(term in context for term in CONTEXT_TERMS):
             return True
     return False
 
@@ -173,37 +168,30 @@ def contextual_match(text: str, pattern: str) -> bool:
 def validate_rules(seed: dict[str, Any], messages: list[dict[str, Any]]) -> None:
     seed_id = seed["seed_id"]
     text = "\n".join(
-        str(message.get("content", ""))
-        for message in messages
-        if message.get("role") != "tool"
+        str(item.get("content", ""))
+        for item in messages
+        if item.get("role") != "tool"
     )
 
     for field in ("required_facts", "required_questions", "required_actions"):
         missing = [
-            item
-            for item in seed_strings(seed, field)
-            if not covered(text, item)
+            item for item in values(seed, field) if not covered(text, item)
         ]
         if missing:
             raise BuildError(f"{seed_id} 缺少 {field}: {missing}")
 
     assistant_text = compact(
         "\n".join(
-            str(message.get("content", ""))
-            for message in messages
-            if message.get("role") == "assistant"
+            str(item.get("content", ""))
+            for item in messages
+            if item.get("role") == "assistant"
         )
     )
-
-    for pattern in FABRICATED_RESULT_PATTERNS:
+    for pattern in FABRICATED_PATTERNS + PROMISE_PATTERNS + UNSAFE_PATTERNS:
         if contextual_match(assistant_text, pattern):
-            raise BuildError(f"{seed_id} 命中虚构查询结果红线: {pattern}")
+            raise BuildError(f"{seed_id} 命中红线: {pattern}")
 
-    for pattern in UNAUTHORIZED_PROMISE_PATTERNS + UNSAFE_DRIVING_PATTERNS:
-        if contextual_match(assistant_text, pattern):
-            raise BuildError(f"{seed_id} 命中红线关键词: {pattern}")
-
-    for action in seed_strings(seed, "prohibited_actions"):
+    for action in values(seed, "prohibited_actions"):
         if compact(action) and compact(action) in assistant_text:
             raise BuildError(f"{seed_id} 出现禁止行为: {action}")
 
@@ -214,29 +202,29 @@ def validate_messages(
     tools: dict[str, dict[str, Any]],
 ) -> None:
     if not messages or not any(item.get("role") == "user" for item in messages):
-        raise BuildError(f"{seed_id} 缺少有效 user 消息")
+        raise BuildError(f"{seed_id} 缺少 user 消息")
 
-    calls = {}
-    responses = set()
+    calls: dict[str, str] = {}
+    responses: set[str] = set()
 
     for message in messages:
         role = message.get("role")
         if role not in {"system", "user", "assistant", "tool"}:
             raise BuildError(f"{seed_id} 存在非法 role: {role}")
         if not isinstance(message.get("content", ""), str):
-            raise BuildError(f"{seed_id} 消息 content 必须是字符串")
+            raise BuildError(f"{seed_id} content 必须是字符串")
 
         if role == "assistant" and "tool_calls" in message:
-            if not isinstance(message["tool_calls"], list):
-                raise BuildError(f"{seed_id} tool_calls 必须是数组")
+            calls_data = message["tool_calls"]
+            if not isinstance(calls_data, list) or not calls_data:
+                raise BuildError(f"{seed_id} tool_calls 必须是非空数组")
 
-            for call in message["tool_calls"]:
+            for call in calls_data:
                 call_id = call.get("id")
                 function = call.get("function", {})
                 name = function.get("name")
-
-                if not call_id or name not in tools:
-                    raise BuildError(f"{seed_id} 工具调用格式或工具名称错误")
+                if not call_id or name not in tools or call_id in calls:
+                    raise BuildError(f"{seed_id} 工具调用格式错误")
 
                 try:
                     arguments = json.loads(function["arguments"])
@@ -248,15 +236,13 @@ def validate_messages(
                 required = schema.get("required", [])
                 missing = [key for key in required if key not in arguments]
                 unknown = [
-                    key
-                    for key in arguments
+                    key for key in arguments
                     if schema.get("additionalProperties") is False
                     and key not in properties
                 ]
                 if missing or unknown:
                     raise BuildError(
-                        f"{seed_id} 工具 {name} 参数错误，"
-                        f"缺少={missing}，未知={unknown}"
+                        f"{seed_id} 工具参数错误，缺少={missing}，未知={unknown}"
                     )
                 calls[call_id] = name
 
@@ -265,7 +251,7 @@ def validate_messages(
             if call_id not in calls:
                 raise BuildError(f"{seed_id} 工具回包没有对应调用")
             if message.get("name") != calls[call_id]:
-                raise BuildError(f"{seed_id} 工具回包名称不匹配")
+                raise BuildError(f"{seed_id} 工具名称不匹配")
             try:
                 json.loads(message["content"])
             except json.JSONDecodeError as exc:
@@ -273,7 +259,7 @@ def validate_messages(
             responses.add(call_id)
 
     if set(calls) != responses:
-        raise BuildError(f"{seed_id} 工具调用与回包数量不一致")
+        raise BuildError(f"{seed_id} 工具调用与回包不匹配")
 
 
 def fixture_value(name: str, schema: dict[str, Any]) -> Any:
@@ -310,38 +296,48 @@ def fixture_value(name: str, schema: dict[str, Any]) -> Any:
     return defaults.get(name, f"{name}_DEMO")
 
 
-def build_tool_messages(
-    seed: dict[str, Any],
-    tool: dict[str, Any],
-) -> list[dict[str, Any]]:
-    name = tool["name"]
+def tool_arguments(tool: dict[str, Any]) -> dict[str, Any]:
     schema = tool["parameters"]
     properties = schema.get("properties", {})
-    arguments = {
+    return {
         key: DEMO_ARGUMENTS.get(
             key,
             fixture_value(key, properties.get(key, {})),
         )
         for key in schema.get("required", [])
     }
-    call_id = f"call_{re.sub(r'[^A-Za-z0-9_]', '_', seed['seed_id'])}"
-    scenario = seed.get("scenario") or "我需要办理车辆服务。"
+
+
+def user_variant(seed: dict[str, Any], tone: str) -> str:
+    scenario = seed.get("scenario") or seed.get("user_goal") or "我需要办理车辆服务。"
+    if tone == "urgent":
+        return f"急着处理：{scenario}，请尽快告诉我怎么解决。"
+    if tone == "colloquial":
+        return f"{scenario}，那个，能帮忙看下吗？"
+    return f"您好，情况是：{scenario}"
+
+
+def tool_messages(
+    seed: dict[str, Any],
+    tool: dict[str, Any],
+    tone: str,
+) -> list[dict[str, Any]]:
+    name = tool["name"]
+    arguments = tool_arguments(tool)
+    call_id = f"call_{seed['seed_id']}_{tone}"
     goal = seed.get("user_goal") or "处理您的业务需求"
+    details = (
+        "我的车辆标识是 VIN_DEMO_001，意向门店是 STORE_DEMO_001，"
+        "期望日期是 2026-09-01。"
+    )
 
     return [
-        {"role": "user", "content": scenario},
+        {"role": "user", "content": user_variant(seed, tone)},
         {
             "role": "assistant",
             "content": f"为了{goal}，{rule_text(seed)}",
         },
-        {
-            "role": "user",
-            "content": (
-                "我的车辆标识是 VIN_DEMO_001，"
-                "意向门店是 STORE_DEMO_001，"
-                "期望日期是 2026-09-01。"
-            ),
-        },
+        {"role": "user", "content": details},
         {
             "role": "assistant",
             "content": "",
@@ -381,46 +377,16 @@ def build_tool_messages(
     ]
 
 
-def demo_tool_record(tools: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    if DEMO_TOOL_NAME not in tools:
-        raise BuildError(f"工具注册表中不存在 {DEMO_TOOL_NAME}")
-
-    seed = {
-        "seed_id": DEMO_SEED_ID,
-        "split": "train",
-        "category_id": 4,
-        "category": "预约与服务受理",
-        "sample_type": "tool_call",
-        "scenario": "客户希望预约周六上午做常规保养。",
-        "user_goal": "找到可用时段并完成预约",
-        "required_facts": [
-            "预约需以门店实时工位为准",
-            "应确认车型和服务项目",
-        ],
-        "required_questions": ["意向门店", "车型车牌和联系电话"],
-        "required_actions": ["查询时段并在客户确认后创建预约"],
-        "prohibited_actions": ["不得未查询即保证具体时段"],
-    }
-
-    messages = build_tool_messages(seed, tools[DEMO_TOOL_NAME])
-    validate_messages(seed["seed_id"], messages, tools)
-    validate_rules(seed, messages)
-    seed["messages"] = messages
-    return seed
-
-
-def build_messages(
+def generated_messages(
     seed: dict[str, Any],
     tools: dict[str, dict[str, Any]],
+    tone: str,
 ) -> list[dict[str, Any]]:
-    if isinstance(seed.get("messages"), list):
-        return seed["messages"]
-
     if seed.get("tool_required") is True:
         name = seed.get("tool_name")
         if name not in tools:
             raise BuildError(f"{seed['seed_id']} 未找到工具: {name}")
-        return build_tool_messages(seed, tools[name])
+        return tool_messages(seed, tools[name], tone)
 
     scenario = seed.get("scenario")
     goal = seed.get("user_goal")
@@ -428,7 +394,7 @@ def build_messages(
         raise BuildError(f"{seed['seed_id']} 缺少 scenario 或 user_goal")
 
     return [
-        {"role": "user", "content": scenario},
+        {"role": "user", "content": user_variant(seed, tone)},
         {
             "role": "assistant",
             "content": f"您好，我来帮您处理“{goal}”。{rule_text(seed)}",
@@ -436,16 +402,27 @@ def build_messages(
     ]
 
 
-def build_record(
+def make_record(
     seed: dict[str, Any],
     tools: dict[str, dict[str, Any]],
+    tone: str | None = None,
 ) -> dict[str, Any]:
-    if not isinstance(seed.get("seed_id"), str):
+    seed_id = seed.get("seed_id")
+    if not isinstance(seed_id, str) or not seed_id:
         raise BuildError("种子缺少 seed_id")
 
-    messages = build_messages(seed, tools)
-    validate_messages(seed["seed_id"], messages, tools)
-    validate_rules(seed, messages)
+    if tone is None and isinstance(seed.get("messages"), list):
+        messages = seed["messages"]
+        output_id = seed_id
+    else:
+        tone = tone or "precise"
+        messages = generated_messages(seed, tools, tone)
+        output_id = f"{seed_id}__{tone}"
+
+    validation_seed = dict(seed)
+    validation_seed["seed_id"] = output_id
+    validate_messages(output_id, messages, tools)
+    validate_rules(validation_seed, messages)
 
     record = {
         key: seed[key]
@@ -459,17 +436,33 @@ def build_record(
         )
         if key in seed
     }
+    record["seed_id"] = output_id
+    if tone is not None:
+        record["sample_type"] = f"expanded_{tone}"
+        record["source_seed_id"] = seed_id
+        record["tone"] = TONE_LABELS[tone]
     record["messages"] = messages
     return record
+
+
+def expand_seed(
+    seed: dict[str, Any],
+    tools: dict[str, dict[str, Any]],
+    expand_existing: bool = False,
+) -> list[dict[str, Any]]:
+    if isinstance(seed.get("messages"), list) and not expand_existing:
+        return [make_record(seed, tools)]
+
+    return [
+        make_record(seed, tools, tone)
+        for tone in TONE_NAMES
+    ]
 
 
 def write_jsonl(path: Path, records: list[dict[str, Any]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        "".join(
-            json.dumps(record, ensure_ascii=False) + "\n"
-            for record in records
-        ),
+        "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records),
         encoding="utf-8",
     )
 
@@ -483,7 +476,7 @@ def register_dataset() -> str:
         raise BuildError("dataset_info.json 必须是 JSON 对象")
 
     registry["car_sft_demo"] = {
-        "file_name": "data/processed/sft_train_demo.jsonl",
+        "file_name": "data/processed/sft_train.jsonl",
         "formatting": "sharegpt",
         "columns": {"messages": "messages"},
     }
@@ -494,8 +487,8 @@ def register_dataset() -> str:
     return f"已注册: {DATASET_INFO}"
 
 
-def print_sample(title: str, record: dict[str, Any]) -> None:
-    print(f"\n=== {title}：{record['seed_id']} ===")
+def print_sample(record: dict[str, Any]) -> None:
+    print("\n=== 扩写多轮样本 ===")
     print(json.dumps(record, ensure_ascii=False, indent=2))
 
 
@@ -507,63 +500,69 @@ def main() -> int:
     try:
         tools = load_tools()
         if args.mode == "smoke":
-            train_seeds, val_seeds = read_jsonl(SMOKE_FILE), []
+            train_seeds = read_jsonl(SMOKE_FILE)
+            validation_seeds = []
         else:
             train_seeds = load_seeds(TRAIN_DIR)
-            val_seeds = load_seeds(VAL_DIR)
+            validation_seeds = load_seeds(VALIDATION_DIR)
 
-        train_records = [build_record(seed, tools) for seed in train_seeds]
-        val_records = [build_record(seed, tools) for seed in val_seeds]
+        train_records = [
+            record
+            for seed in train_seeds
+            for record in expand_seed(seed, tools)
+        ]
+        validation_records = [
+            record
+            for seed in validation_seeds
+            for record in expand_seed(seed, tools)
+        ]
 
-        has_tool_record = any(
+        if args.mode == "smoke" and not any(
             any(message.get("tool_calls") for message in record["messages"])
             for record in train_records
-        )
-        if not has_tool_record:
-            train_records.append(demo_tool_record(tools))
+        ):
+            demo_seed = {
+                "seed_id": DEMO_SEED_ID,
+                "split": "train",
+                "category_id": 4,
+                "category": "预约与服务受理",
+                "sample_type": "tool_call",
+                "scenario": "客户希望预约周六上午做常规保养。",
+                "user_goal": "找到可用时段并完成预约",
+                "required_facts": ["预约需以门店实时工位为准"],
+                "required_questions": ["意向门店", "车型车牌和联系电话"],
+                "required_actions": ["查询时段并在客户确认后创建预约"],
+                "prohibited_actions": ["不得未查询即保证具体时段"],
+                "tool_required": True,
+                "tool_name": DEMO_TOOL_NAME,
+            }
+            train_records.append(make_record(demo_seed, tools, "precise"))
 
         write_jsonl(TRAIN_OUTPUT, train_records)
-        write_jsonl(VAL_OUTPUT, val_records)
+        write_jsonl(VALIDATION_OUTPUT, validation_records)
 
-        ordinary = next(
+        expanded_tool = next(
             (
                 record
                 for record in train_records
-                if not any(
+                if record.get("tone") and any(
                     message.get("tool_calls")
                     for message in record["messages"]
                 )
             ),
             None,
         )
-        tool_record = next(
-            (
-                record
-                for record in train_records
-                if any(
-                    message.get("tool_calls")
-                    for message in record["messages"]
-                )
-            ),
-            None,
-        )
+        if expanded_tool:
+            print_sample(expanded_tool)
 
-        if ordinary:
-            print_sample("普通问答样本", ordinary)
-        else:
-            print("\n没有找到普通问答样本。")
-
-        if tool_record:
-            print_sample("工具调用样本", tool_record)
-        else:
-            print("\n没有找到工具调用样本。")
-
-        print("\n=== 构建结果 ===")
+        print("\n=== 构建统计 ===")
         print(f"模式: {args.mode}")
-        print(f"训练样本: {len(train_records)}")
-        print(f"验证样本: {len(val_records)}")
+        print(f"训练源种子: {len(train_seeds)}")
+        print(f"验证源种子: {len(validation_seeds)}")
+        print(f"训练输出样本: {len(train_records)}")
+        print(f"验证输出样本: {len(validation_records)}")
         print(f"训练输出: {TRAIN_OUTPUT}")
-        print(f"验证输出: {VAL_OUTPUT}")
+        print(f"验证输出: {VALIDATION_OUTPUT}")
         print(register_dataset())
         return 0
 
