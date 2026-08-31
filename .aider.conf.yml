@@ -1,0 +1,6 @@
+openai-api-base: https://xiaoting.ink/v1
+openai-api-key: sk-14d0a7969a6478e95ac889183c957587dad9f2359b36381c04a8257417cf13f7
+model: openai/gpt-5.6-sol
+# 自动接受所有文件新建与修改，不再弹出 (Y)es/(N)o 询问
+yes-always: true
+auto-commits: true

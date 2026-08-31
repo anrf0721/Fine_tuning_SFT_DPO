@@ -12,4 +12,9 @@ knowledge/
 logs/
 model/
 rl/
-scripts/
+# Pipeline source files are intentionally tracked.
+# Model checkpoints and run logs stay out of version control.
+saves/*
+!saves/.gitkeep
+.aider*
+*.pyc

@@ -1,0 +1,13 @@
+{
+  "source": "data/v2/seeds",
+  "output_dir": "C:\\python file\\kb_0515\\customer_service_agent\\data\\processed",
+  "counts": {
+    "sft_train": 640,
+    "dpo_train": 640,
+    "sft_validation": 64,
+    "dpo_validation": 64,
+    "final_test_prompts": 160
+  },
+  "tool_turns": true,
+  "note": "dpo_train is a transparent bootstrap pair; replace it with reviewed model preference pairs before production training."
+}
