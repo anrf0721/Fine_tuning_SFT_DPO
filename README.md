@@ -124,13 +124,34 @@ uv run python scripts/evaluate.py \
 
 评测脚本计算 required facts/questions/actions 覆盖率、安全前置、工具命中、prohibited actions 命中率、总分，以及 DPO 相对 SFT 的胜率。它不执行真实工具，也不会把模型输出中的工具名当成真实系统成功；需要工具参数合法性时，应对 `tool_calls` 另做 JSON Schema 校验并接入沙盒执行器。
 
+## 里程碑三：SFT 模型评测（evalscope）
+
+两份独立评测脚本，技术栈均为 **evalscope 1.x 官方框架**（`TaskConfig` / 自定义 `ModelAPI` 后端 / `GeneralQAAdapter` 子类 / `run_task`），7 维业务质检（required_facts / required_questions / required_actions / 违禁拦截 / 人设合规 / 分点格式 / 回答完整度）注册为 `xiaopeng_rules` benchmark 的 `business_rules` 指标，对齐验收标准第 4 章。
+
+- 本地版 `scripts/eval_sft_local.py`：transformers + LoRA 推理后端（3060 6G 可跑），输出 `data/processed/sft_eval_report.json`（合格率/7 维度/场景得分分布）、`sft_bad_cases.jsonl`（DPO rejected 池）、`evalscope_output/`（官方 JSON/HTML 报告）。
+- 云端版 `scripts/eval_sft_cloud.py`：vLLM 后端（`enable_lora` + `LoRARequest` 挂载 `finetuned/sft_cloud_zero2`），其余与本地版一致；云端环境先 `uv sync --extra autodl-eval`。
+
+```powershell
+# 本地抽检 / 全量
+python scripts/eval_sft_local.py --limit 5
+python scripts/eval_sft_local.py                 # 全量 1000 条约 3.5 小时（13s/条）
+# 只评测基座 / 指定起止
+python scripts/eval_sft_local.py --no-adapter
+python scripts/eval_sft_local.py --offset 100 --limit 50
+```
+
+```bash
+# AutoDL 双卡
+CUDA_VISIBLE_DEVICES=0,1 python scripts/eval_sft_cloud.py --limit 10
+CUDA_VISIBLE_DEVICES=0,1 python scripts/eval_sft_cloud.py
+```
+
 ## 依赖边界
 
 - 默认 `uv sync` 只安装 `jsonschema` 和 `pyyaml`，适合数据处理。
-- `uv sync --extra local` 是 Windows/本地 demo 栈，已有本机 cu121 PyTorch 时可复用现有环境。
-- `uv sync --extra autodl-train` 安装 Linux CUDA、DeepSpeed、bitsandbytes 和 editable LLaMA-Factory。
-- `uv sync --extra autodl-infer` 安装 vLLM 推理栈；vLLM 自己选择兼容的 Torch 矩阵。
-- 不要在 Windows 默认环境安装 DeepSpeed/vLLM，也不要把 `autodl-train` 和 `autodl-infer` 同时同步。
+- `uv sync --extra local` 是 Windows/本地 demo+评测栈（cu121 PyTorch、transformers、peft、evalscope、bitsandbytes）。
+- `uv sync --extra autodl-eval` 安装云端评测栈（vLLM、evalscope、transformers、peft）。
+- 不要在 Windows 默认环境安装 DeepSpeed/vLLM，也不要把 `local` 与 `autodl-eval` 同时同步。
 
 ## 当前验证结果
 

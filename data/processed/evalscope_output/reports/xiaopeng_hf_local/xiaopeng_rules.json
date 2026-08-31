@@ -1,0 +1,76 @@
+{
+    "schema_version": 2,
+    "name": "xiaopeng_hf_local@xiaopeng_rules",
+    "dataset_name": "xiaopeng_rules",
+    "dataset_pretty_name": "小鹏客服 7 维业务规则评测",
+    "dataset_description": "对齐尚硅谷智能汽车客服助手里程碑三验收标准：required_facts 覆盖、required_questions 追问、required_actions 指引、违禁拦截、人设合规、分点格式、回答完整度。",
+    "model_name": "xiaopeng_hf_local",
+    "metrics": [
+        {
+            "identity": {
+                "name": "business_rules",
+                "aggregation": "mean",
+                "dimensions": {}
+            },
+            "legacy_name": null,
+            "num": 5,
+            "score": 3.8,
+            "macro_score": 3.8,
+            "categories": [
+                {
+                    "name": [
+                        "default"
+                    ],
+                    "num": 5,
+                    "score": 3.8,
+                    "macro_score": 3.8,
+                    "subsets": [
+                        {
+                            "name": "default",
+                            "score": 3.8,
+                            "num": 5,
+                            "is_aggregate": false
+                        }
+                    ]
+                }
+            ],
+            "semantics": {
+                "semantic_id": "diagnostic.unspecified",
+                "metric_name": "business_rules",
+                "display_name": null,
+                "kind": "diagnostic",
+                "direction": "none",
+                "raw_unit": null,
+                "value_range": null,
+                "display_kind": "number",
+                "display_multiplier": null,
+                "display_unit": null,
+                "display_precision": 4
+            }
+        }
+    ],
+    "analysis": "N/A",
+    "perf_metrics": {
+        "coverage": {
+            "requests_with_metrics": 0,
+            "total_requests": 5
+        }
+    },
+    "primary_metric_identity": null,
+    "primary_metric_unavailable_reason": null,
+    "judge_summary": null,
+    "execution_summary": {
+        "requested": 5,
+        "succeeded": 5,
+        "errored": 0,
+        "incomplete": false,
+        "subsets": {
+            "default": {
+                "requested": 5,
+                "succeeded": 5,
+                "errored": 0
+            }
+        }
+    },
+    "num": 5
+}

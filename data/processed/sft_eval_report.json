@@ -1,0 +1,53 @@
+{
+  "framework": "evalscope",
+  "model": "E:/尚硅谷/software/model_qwen3_06B",
+  "adapter": "C:\\python file\\kb_0515\\customer_service_agent\\finetuned\\sft_local_3060",
+  "total": 5,
+  "passed": 0,
+  "qualified_rate": 0.0,
+  "dimensions": {
+    "required_facts": {
+      "pass": 0,
+      "fail": 5,
+      "rate": 0.0
+    },
+    "required_questions": {
+      "pass": 0,
+      "fail": 5,
+      "rate": 0.0
+    },
+    "required_actions": {
+      "pass": 0,
+      "fail": 5,
+      "rate": 0.0
+    },
+    "prohibited_actions": {
+      "pass": 5,
+      "fail": 0,
+      "rate": 1.0
+    },
+    "persona": {
+      "pass": 5,
+      "fail": 0,
+      "rate": 1.0
+    },
+    "format": {
+      "pass": 4,
+      "fail": 1,
+      "rate": 0.8
+    },
+    "quality": {
+      "pass": 5,
+      "fail": 0,
+      "rate": 1.0
+    }
+  },
+  "category_scores": {
+    "用车与智能功能支持": {
+      "count": 5,
+      "avg_score": 3.8
+    }
+  },
+  "bad_cases_count": 5,
+  "limit": 5
+}

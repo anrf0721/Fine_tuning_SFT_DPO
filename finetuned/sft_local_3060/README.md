@@ -55,7 +55,7 @@ The following hyperparameters were used during training:
 ### Framework versions
 
 - PEFT 0.18.1
-- Transformers 5.8.0
+- Transformers 5.3.0
 - Pytorch 2.5.1+cu121
 - Datasets 4.0.0
 - Tokenizers 0.22.2

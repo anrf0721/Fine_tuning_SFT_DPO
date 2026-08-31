@@ -6,7 +6,6 @@ build-backend = "hatchling.build"
 name = "customer-service-agent"
 version = "0.1.0"
 description = "End-to-end SFT/DPO training and evaluation pipeline for an automotive support agent."
-# 放宽至 <3.13，以适配你当前 IDE 正在使用的 Python 3.12.4 环境
 requires-python = ">=3.11,<3.13"
 dependencies = [
     "jsonschema>=4.21.0",
@@ -22,12 +21,27 @@ local = [
     "transformers>=4.40.0",
     "datasets>=2.16.0",
     "accelerate>=0.30.0",
+    "peft>=0.11.0",
+    "bitsandbytes>=0.43.0",
     "tensorboard>=2.18.0",
+    "safetensors>=0.4.0",
+    "pydantic>=2.0.0",
+    "evalscope>=1.0.0",
 ]
 
 dev = [
     "pytest>=8.0.0",
     "aider-chat",
+]
+
+# AutoDL 云端评测：vLLM 后端 + evalscope（与 local 互斥，勿在 Windows 同步）
+autodl-eval = [
+    "vllm>=0.4.3",
+    "evalscope>=1.0.0",
+    "transformers>=4.40.0",
+    "peft>=0.11.0",
+    "safetensors>=0.4.0",
+    "pydantic>=2.0.0",
 ]
 
 [tool.uv.sources]
@@ -48,7 +62,3 @@ explicit = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["scripts"]
-
-[tool.uv]
-# 默认同步 local 与 dev 分组，省去每次手动敲 --extra 参数
-default-extras = ["local", "dev"]
