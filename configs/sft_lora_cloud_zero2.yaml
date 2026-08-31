@@ -1,14 +1,16 @@
 stage: sft
 do_train: true
 
-model_name_or_path: Qwen/Qwen2.5-7B-Instruct
+### 模型与数据
+model_name_or_path: /root/autodl-tmp/Qwen2.5-7B-Instruct
 dataset: car_sft_demo
+dataset_dir: data
 template: qwen
 cutoff_len: 2048
 
 finetuning_type: lora
 gradient_checkpointing: true
-flash_attn: false
+flash_attn: sdpa    # 使用 PyTorch 2 原生加速
 
 per_device_train_batch_size: 4
 gradient_accumulation_steps: 2
@@ -16,11 +18,18 @@ learning_rate: 1.0e-4
 num_train_epochs: 3.0
 logging_steps: 10
 save_steps: 500
+report_to: tensorboard
+# 评估与验证集配置
+val_size: 0.1 # 自动从数据集中切分 10% 作为验证集
+eval_strategy: steps # 评估模式：按步数评估（旧版为 evaluation_strategy: steps）
+eval_steps: 50 # 每 50 步进行一次验证集 Loss 计算
+per_device_eval_batch_size: 4 # 评估时的单卡 Batch Size
 
 output_dir: finetuned/sft_cloud_zero2
 overwrite_output_dir: true
 
 bf16: true
 fp16: false
-deepspeed: examples/deepspeed/ds_z2_config.json
+### 框架自带的 deepspeed 绝对路径
+deepspeed: /root/autodl-tmp/LLaMA-Factory/examples/deepspeed/ds_z2_config.json
 ddp_find_unused_parameters: false

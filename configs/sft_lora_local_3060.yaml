@@ -1,16 +1,15 @@
 stage: sft
 do_train: true
 
-model_name_or_path: Qwen/Qwen2.5-1.5B-Instruct
+model_name_or_path: E:/尚硅谷/software/model_qwen3_06B
 dataset: car_sft_demo
 template: qwen
 cutoff_len: 1024
 
 finetuning_type: lora
 quantization_bit: 4
-load_in_4bit: true
 gradient_checkpointing: true
-flash_attn: false
+flash_attn: disabled
 
 per_device_train_batch_size: 1
 gradient_accumulation_steps: 8
@@ -18,6 +17,7 @@ learning_rate: 1.0e-4
 max_steps: 30
 logging_steps: 5
 save_steps: 30
+report_to: tensorboard
 
 output_dir: finetuned/sft_local_3060
 overwrite_output_dir: true
