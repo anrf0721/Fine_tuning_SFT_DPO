@@ -1,6 +1,15 @@
 openai-api-base: https://xiaoting.ink/v1
 openai-api-key: sk-14d0a7969a6478e95ac889183c957587dad9f2359b36381c04a8257417cf13f7
 model: openai/gpt-5.6-sol
+
+#openai-api-base: https://xiaoting.ink/v1
+#openai-api-key: sk-b4f2515315a9d917958e0c93a30929cb650c9c6044be8991bf3c6666b847b5f3
+#model: openai/grok-4.6
+
+#
+#openai-api-base: https://api.linkcode.site/v1
+#openai-api-key: sk-4bf0992964e9558458e3058c0b7411cd12128440ff0164a5d1df1212bfe14170
+#model: openai/grok-4.6
 # 自动接受所有文件新建与修改，不再弹出 (Y)es/(N)o 询问
 yes-always: true
 auto-commits: true
