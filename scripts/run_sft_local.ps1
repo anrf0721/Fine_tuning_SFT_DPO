@@ -27,7 +27,7 @@ if ($LASTEXITCODE -ne 0) {
 
 Write-Host ""
 Write-Host "Detected GPU memory:"
-& nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits
+& nvidia-smi "--query-gpu=name,memory.total" "--format=csv,noheader,nounits"
 if ($LASTEXITCODE -ne 0) {
     throw "Unable to query GPU memory with nvidia-smi."
 }
