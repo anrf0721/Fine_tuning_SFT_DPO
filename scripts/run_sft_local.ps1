@@ -29,17 +29,29 @@ $useModuleFallback = $false
 if ($null -eq $llamaFactoryCli) {
     Write-Host "llamafactory-cli was not found on PATH. Checking the active Python environment for the llamafactory package..."
 
-    & $pythonPath -c "import llamafactory" 2>$null
-    if ($LASTEXITCODE -ne 0) {
+    $previousErrorActionPreference = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        & $pythonPath -c "import llamafactory" 2>$null
+        $packageImportExitCode = $LASTEXITCODE
+    }
+    finally {
+        $ErrorActionPreference = $previousErrorActionPreference
+    }
+
+    if ($packageImportExitCode -ne 0) {
         throw @"
 LLaMA-Factory is not available in the active Python environment.
+
+The script is using:
+    $pythonPath
 
 Activate the environment where LLaMA-Factory is installed, or install it into this
 environment. For example:
 
-    pip install llamafactory
+    python -m pip install llamafactory
 
-After installation, verify it with:
+Then verify the installation with:
 
     llamafactory-cli version
 "@
