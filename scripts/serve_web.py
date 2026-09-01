@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 ```
-                前端静态页服务器（与 DPO API 分离，仅托管 web/）
+                前端静态页服务器（FastAPI，与 DPO API 分离，仅托管 web/）
 
 ```
 
@@ -32,34 +32,40 @@
 from __future__ import annotations
 
 import argparse
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
 
 
-class Handler(SimpleHTTPRequestHandler):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=str(WEB), **kwargs)
+def create_app():
+    from fastapi import FastAPI
+    from fastapi.staticfiles import StaticFiles
+    from fastapi.responses import FileResponse
 
-    def log_message(self, fmt: str, *args) -> None:
-        print("[web]", fmt % args)
+    app = FastAPI(title="xiaopeng-dpo-web", version="0.1.0")
 
-    def end_headers(self) -> None:
-        self.send_header("Cache-Control", "no-store")
-        super().end_headers()
+    @app.get("/")
+    def index():
+        return FileResponse(WEB / "index.html")
+
+    app.mount("/", StaticFiles(directory=str(WEB), html=True), name="web")
+    return app
+
+
+app = create_app()
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="前端静态页")
+    import uvicorn
+
+    parser = argparse.ArgumentParser(description="前端静态页（FastAPI）")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=5500)
     args = parser.parse_args()
-    httpd = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"前端: http://{args.host}:{args.port}/")
     print("后端请另开: python scripts/serve_dpo_local.py")
-    httpd.serve_forever()
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0
 
 

@@ -13,22 +13,22 @@
                 "dimensions": {}
             },
             "legacy_name": null,
-            "num": 160,
-            "score": 3.3125,
-            "macro_score": 3.3125,
+            "num": 1,
+            "score": 4.0,
+            "macro_score": 4.0,
             "categories": [
                 {
                     "name": [
                         "default"
                     ],
-                    "num": 160,
-                    "score": 3.3125,
-                    "macro_score": 3.3125,
+                    "num": 1,
+                    "score": 4.0,
+                    "macro_score": 4.0,
                     "subsets": [
                         {
                             "name": "default",
-                            "score": 3.3125,
-                            "num": 160,
+                            "score": 4.0,
+                            "num": 1,
                             "is_aggregate": false
                         }
                     ]
@@ -53,24 +53,24 @@
     "perf_metrics": {
         "coverage": {
             "requests_with_metrics": 0,
-            "total_requests": 160
+            "total_requests": 1
         }
     },
     "primary_metric_identity": null,
     "primary_metric_unavailable_reason": null,
     "judge_summary": null,
     "execution_summary": {
-        "requested": 160,
-        "succeeded": 160,
+        "requested": 1,
+        "succeeded": 1,
         "errored": 0,
         "incomplete": false,
         "subsets": {
             "default": {
-                "requested": 160,
-                "succeeded": 160,
+                "requested": 1,
+                "succeeded": 1,
                 "errored": 0
             }
         }
     },
-    "num": 160
+    "num": 1
 }

@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 ```
-                本地 DPO 客服后端：CORS API + SSE 流式输出（不含前端页面）
+                本地 DPO 客服后端：FastAPI + CORS + SSE（不含前端页面）
 
 ```
 
@@ -10,25 +10,25 @@
 
 一、 核心逻辑与流程
 
-1. 只提供 HTTP API，不托管聊天页。
+1. FastAPI 只提供 API，不托管聊天页。
 2. 启动时加载 Qwen3-0.6B + finetuned/dpo_local_3060。
 3. POST /v1/chat/stream 以 text/event-stream 逐 token 推送；遇到 <tool_call> 则 local_tools.execute() 真执行后再续写。
-4. OPTIONS 预检 + Access-Control-Allow-Origin 支持跨域前端。
+4. CORSMiddleware 允许独立前端跨域访问。
 
 
 # ================================================================================
 二、 验收对应
 
-* 前端可放在另一端口 / 另一目录，跨域访问本服务。
+* 前端可放在另一端口，跨域访问本服务。
 * SSE 事件：token / tool / done / error。
-* 工具调用真实执行，回包装 disclaimer。
+* 工具调用真实执行。
 
 
 # ================================================================================
 三、 最终返回的输出
 
 * GET  /health
-* POST /v1/chat/stream  -> SSE
+* POST /v1/chat/stream -> SSE
 
 用法：
     python scripts/serve_dpo_local.py
@@ -42,11 +42,10 @@ import argparse
 import json
 import sys
 import threading
-import traceback
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Iterator
-from urllib.parse import urlparse
+from typing import Any, Iterator, Optional
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = Path(__file__).resolve().parent
@@ -62,12 +61,38 @@ ADAPTER_PATH = ROOT / "finetuned/dpo_local_3060"
 MODEL = None
 TOKENIZER = None
 GEN_LOCK = threading.Lock()
+MAX_NEW_TOKENS = 384
 
-CORS = {
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type",
-}
+
+class ChatIn(BaseModel):
+    """兼容本项目前端 {message, history} 以及 OpenAI 风格 {messages}。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    message: str = Field("", min_length=0)
+    history: list[dict[str, Any]] = Field(default_factory=list)
+    messages: Optional[list[dict[str, Any]]] = None
+
+    @model_validator(mode="after")
+    def _normalize(self) -> "ChatIn":
+        text = (self.message or "").strip()
+        if not text and self.messages:
+            for turn in reversed(self.messages):
+                if turn.get("role") == "user" and str(turn.get("content") or "").strip():
+                    text = str(turn["content"]).strip()
+                    break
+            if not self.history:
+                self.history = [
+                    {"role": str(t.get("role") or ""), "content": str(t.get("content") or "")}
+                    for t in self.messages
+                    if t.get("role") in ("user", "assistant") and t.get("content")
+                ]
+                if self.history and self.history[-1]["role"] == "user":
+                    self.history = self.history[:-1]
+        if not text:
+            raise ValueError("message 不能为空")
+        self.message = text
+        return self
 
 
 def load_model(model_path: str, adapter_path: Path) -> None:
@@ -190,93 +215,60 @@ def chat_sse(user_text: str, history: list[dict[str, str]], max_new_tokens: int)
     yield "done", {"reply": visible, "traces": traces, "history": new_history}
 
 
-def _sse_pack(event: str, data: dict[str, Any]) -> bytes:
-    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode("utf-8")
+def create_app():
+    from fastapi import Body, FastAPI
+    from fastapi.middleware.cors import CORSMiddleware
+    from fastapi.responses import StreamingResponse
 
+    app = FastAPI(title="xiaopeng-dpo-api", version="0.1.0")
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
 
-class Handler(BaseHTTPRequestHandler):
-    """纯 API：health + CORS 预检 + SSE 聊天。"""
+    @app.get("/health")
+    def health():
+        return {"ok": True, "role": "api", "framework": "fastapi"}
 
-    def log_message(self, fmt: str, *args) -> None:
-        print("[api]", fmt % args)
-
-    def _cors(self) -> None:
-        for k, v in CORS.items():
-            self.send_header(k, v)
-
-    def _send(self, code: int, body: bytes, ctype: str) -> None:
-        self.send_response(code)
-        self._cors()
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def do_OPTIONS(self) -> None:
-        self.send_response(204)
-        self._cors()
-        self.end_headers()
-
-    def do_GET(self) -> None:
-        path = urlparse(self.path).path
-        if path == "/health":
-            self._send(200, b'{"ok":true,"role":"api"}', "application/json; charset=utf-8")
-            return
-        self._send(404, b'{"error":"api only, use frontend on :5500"}', "application/json; charset=utf-8")
-
-    def do_POST(self) -> None:
-        path = urlparse(self.path).path
-        if path not in ("/v1/chat/stream", "/chat/stream"):
-            self._send(404, b'{"error":"not found"}', "application/json; charset=utf-8")
-            return
-        n = int(self.headers.get("Content-Length") or 0)
-        raw = self.rfile.read(n) if n else b"{}"
-        try:
-            payload = json.loads(raw.decode("utf-8") or "{}")
-            user_text = str(payload.get("message") or "").strip()
-            history = payload.get("history") or []
-            if not user_text:
-                raise ValueError("message 为空")
-        except Exception as exc:
-            self._send(400, json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"),
-                       "application/json; charset=utf-8")
-            return
-
-        self.send_response(200)
-        self._cors()
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-cache")
-        self.send_header("Connection", "keep-alive")
-        self.send_header("X-Accel-Buffering", "no")
-        self.end_headers()
-        try:
-            for event, data in chat_sse(user_text, history, self.server.max_new_tokens):
-                self.wfile.write(_sse_pack(event, data))
-                self.wfile.flush()
-        except Exception as exc:
-            traceback.print_exc()
+    @app.post("/v1/chat/stream")
+    @app.post("/chat/stream")
+    def chat_stream(body: ChatIn = Body(...)):
+        def gen():
             try:
-                self.wfile.write(_sse_pack("error", {"error": str(exc)}))
-                self.wfile.flush()
-            except Exception:
-                pass
+                for event, data in chat_sse(body.message, body.history, MAX_NEW_TOKENS):
+                    yield f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+            except Exception as exc:
+                yield f"event: error\ndata: {json.dumps({'error': str(exc)}, ensure_ascii=False)}\n\n"
+
+        return StreamingResponse(
+            gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    return app
+
+app = create_app()
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="本地 DPO 客服 API（SSE）")
+    global MAX_NEW_TOKENS
+    import uvicorn
+
+    parser = argparse.ArgumentParser(description="本地 DPO 客服 API（FastAPI + SSE）")
     parser.add_argument("--model", default=BASE_MODEL_PATH)
     parser.add_argument("--adapter", default=str(ADAPTER_PATH))
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=7860)
     parser.add_argument("--max-new-tokens", type=int, default=384)
     args = parser.parse_args()
-
+    MAX_NEW_TOKENS = args.max_new_tokens
     load_model(args.model, Path(args.adapter))
-    httpd = ThreadingHTTPServer((args.host, args.port), Handler)
-    httpd.max_new_tokens = args.max_new_tokens
     print(f"API: http://{args.host}:{args.port}/v1/chat/stream")
     print("前端请另开: python scripts/serve_web.py")
-    httpd.serve_forever()
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0
 
 

@@ -1,0 +1,76 @@
+{
+    "schema_version": 2,
+    "name": "xiaopeng_dpo@xiaopeng_rules",
+    "dataset_name": "xiaopeng_rules",
+    "dataset_pretty_name": "小鹏客服 7 维业务规则评测",
+    "dataset_description": "里程碑六竞技场：SFT vs DPO，同一套 final_test + 7 维业务规则。",
+    "model_name": "xiaopeng_dpo",
+    "metrics": [
+        {
+            "identity": {
+                "name": "business_rules",
+                "aggregation": "mean",
+                "dimensions": {}
+            },
+            "legacy_name": null,
+            "num": 1,
+            "score": 4.0,
+            "macro_score": 4.0,
+            "categories": [
+                {
+                    "name": [
+                        "default"
+                    ],
+                    "num": 1,
+                    "score": 4.0,
+                    "macro_score": 4.0,
+                    "subsets": [
+                        {
+                            "name": "default",
+                            "score": 4.0,
+                            "num": 1,
+                            "is_aggregate": false
+                        }
+                    ]
+                }
+            ],
+            "semantics": {
+                "semantic_id": "diagnostic.unspecified",
+                "metric_name": "business_rules",
+                "display_name": null,
+                "kind": "diagnostic",
+                "direction": "none",
+                "raw_unit": null,
+                "value_range": null,
+                "display_kind": "number",
+                "display_multiplier": null,
+                "display_unit": null,
+                "display_precision": 4
+            }
+        }
+    ],
+    "analysis": "N/A",
+    "perf_metrics": {
+        "coverage": {
+            "requests_with_metrics": 0,
+            "total_requests": 1
+        }
+    },
+    "primary_metric_identity": null,
+    "primary_metric_unavailable_reason": null,
+    "judge_summary": null,
+    "execution_summary": {
+        "requested": 1,
+        "succeeded": 1,
+        "errored": 0,
+        "incomplete": false,
+        "subsets": {
+            "default": {
+                "requested": 1,
+                "succeeded": 1,
+                "errored": 0
+            }
+        }
+    },
+    "num": 1
+}

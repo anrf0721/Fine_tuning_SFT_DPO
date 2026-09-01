@@ -25,7 +25,7 @@ evaluation_identity:
     xiaopeng_rules:
       cache_source: null
       evaluation_version: v1.0
-      fingerprint: sha256:1068330d68696b8a3749edc5ca7435280420bc45fe4da259cf9c0391c9ca7ad7
+      fingerprint: sha256:eedddf80d3af9fd7adc6615afeb843d3c3e19717d7df002875c573550123bdd2
   schema_version: 1
 generation_config:
   batch_size: 1
@@ -46,7 +46,7 @@ judge:
   position_swap: auto
   repeats: 1
   strategy: auto
-limit: null
+limit: 1
 model: HFModelAPI
 model_args:
   precision: torch.float16

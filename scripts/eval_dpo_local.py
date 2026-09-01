@@ -316,7 +316,7 @@ def summarize(pairs: List[Dict[str, Any]]) -> Dict[str, Any]:
         cat = p.get("category") or "未知"
         row = by_cat.setdefault(cat, {"n": 0, "win": 0, "lose": 0, "tie": 0, "sft_sum": 0.0, "dpo_sum": 0.0})
         row["n"] += 1
-        row[p["winner"]] += 1
+        row[{"dpo": "win", "sft": "lose", "tie": "tie"}.get(p["winner"], "tie")] += 1
         row["sft_sum"] += p["sft_score"]
         row["dpo_sum"] += p["dpo_score"]
     n = len(pairs)
@@ -455,6 +455,10 @@ def main() -> int:
     parser.add_argument("--dpo-adapter", default=str(DPO_ADAPTER))
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--max-new-tokens", type=int, default=512)
+    parser.add_argument("--bench", action="store_true", help="竞技场结束后对 FastAPI 服务做分档压测")
+    parser.add_argument("--bench-url", default="http://127.0.0.1:7860")
+    parser.add_argument("--bench-requests", type=int, default=8)
+    parser.add_argument("--bench-max-concurrency", type=int, default=4)
     args = parser.parse_args()
 
     records = build_eval_records(args.limit)
@@ -499,6 +503,26 @@ def main() -> int:
     print(f"竞技场可视化: {ARENA_HTML}")
     print(f"evalscope HTML: {official_html}")
     print(f"汇总: {SUMMARY_PATH}")
+
+    if args.bench:
+        from bench_dpo_local import amain as bench_amain
+        import asyncio
+
+        class NS:
+            pass
+
+        bargs = NS()
+        bargs.url = args.bench_url
+        bargs.requests = args.bench_requests
+        bargs.concurrencies = "1,2,4,8,16,32,64,128"
+        bargs.max_concurrency = args.bench_max_concurrency
+        bargs.timeout = 120.0
+        bargs.sla_p99_ttft = 0.5
+        bargs.sla_p99_latency = 8.0
+        print("\n=== 开始 DPO 服务压测（需已启动 serve_dpo_local.py）===")
+        bench = asyncio.run(bench_amain(bargs))
+        report["bench"] = bench
+        SUMMARY_PATH.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     return 0
 
 
