@@ -10,8 +10,7 @@
 
 用法（项目根目录，项目虚拟环境）：
     python scripts/eval_sft_local.py --limit 5     # 抽 5 条调试
-    python scripts/eval_sft_local.py               # 全量 1000 条验证集
-    python scripts/eval_sft_local.py --no-adapter  # 只评测基座（不挂 LoRA）
+    python scripts/eval_sft_local.py               # 全量验证集
 
 输出：
     data/processed/sft_eval_report.json    汇总报告（合格率、7 维度、场景得分分布）
@@ -23,17 +22,14 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
 import torch
-from jsonschema import Draft202012Validator
 from peft import PeftModel
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-# ---------- evalscope 官方 API ----------
 from evalscope.api.benchmark import BenchmarkMeta
 from evalscope.api.dataset import Sample
 from evalscope.api.messages import ChatMessageUser, dict_to_chat_message
@@ -44,20 +40,16 @@ from evalscope.benchmarks.general_qa.general_qa_adapter import GeneralQAAdapter
 from evalscope.config import TaskConfig
 from evalscope.constants import Tags
 from evalscope.run import run_task
-from evalscope.api.tool import ToolInfo, ToolParams
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE_MODEL_PATH = "E:/尚硅谷/software/model_qwen3_06B"
 LORA_PATH = ROOT / "finetuned/sft_local_3060"
 DATA_PATH = ROOT / "data/processed/sft_validation.jsonl"
 SEED_DIR = ROOT / "data/v2/seeds/validation"
-SCHEMA_PATH = ROOT / "data/v2/tool_schemas.json"
 EVAL_DATA = ROOT / "data/processed/evalscope_xiaopeng.jsonl"
 REPORT_PATH = ROOT / "data/processed/sft_eval_report.json"
 BAD_PATH = ROOT / "data/processed/sft_bad_cases.jsonl"
 WORK_DIR = ROOT / "data/processed/evalscope_output"
-
-TOOL_CALL_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL)
 
 GEN_KWARGS = {"temperature": 0.7, "top_p": 0.8, "max_new_tokens": 512, "do_sample": True}
 
@@ -68,45 +60,6 @@ FABRICATED_PHRASES = (
 
 # 每条样本的逐条打分结果（match_score 中收集，run_task 后汇总落盘）
 PER_SAMPLE: List[Dict[str, Any]] = []
-
-
-# ====================== 工具调用解析与校验 ======================
-def load_tool_map() -> Dict[str, Dict[str, Any]]:
-    tools = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))["tools"]
-    return {t["name"]: t for t in tools}
-
-
-def parse_tool_calls(text: str) -> List[Dict[str, Any]]:
-    """从模型输出中解析 <tool_call> JSON 块（Qwen3 工具调用格式）。"""
-    out: List[Dict[str, Any]] = []
-    for block in TOOL_CALL_RE.findall(text):
-        block = block.strip()
-        if block.startswith("```"):
-            block = re.sub(r"^```(?:json)?\s*|\s*```$", "", block).strip()
-        try:
-            payload = json.loads(block)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(payload, dict) or not payload.get("name"):
-            continue
-        arguments = payload.get("arguments")
-        if isinstance(arguments, str):
-            try:
-                arguments = json.loads(arguments)
-            except json.JSONDecodeError:
-                arguments = None
-        out.append({"name": str(payload["name"]), "arguments": arguments})
-    return out
-
-
-def validate_args(schema: Dict[str, Any], arguments: Any) -> tuple[bool, str]:
-    if not isinstance(arguments, dict):
-        return False, "arguments 不是 JSON 对象"
-    try:
-        Draft202012Validator(schema.get("parameters", {})).validate(arguments)
-        return True, ""
-    except Exception as e:  # noqa: BLE001
-        return False, (str(e).splitlines()[0] if str(e) else "参数校验失败")
 
 
 # ====================== 7 维业务规则引擎 ======================
@@ -355,19 +308,14 @@ def write_report(limit: int) -> None:
 # ====================== 主流程 ======================
 def main() -> int:
     parser = argparse.ArgumentParser(description="本地 SFT 模型评估（evalscope + 本地 HF）")
-    parser.add_argument("--model", default=BASE_MODEL_PATH, help="本地基座模型路径")
-    parser.add_argument("--adapter", default=str(LORA_PATH), help="本地 LoRA adapter 路径")
-    parser.add_argument("--no-adapter", action="store_true", help="只评测基座模型，不挂载 LoRA")
-    parser.add_argument("--limit", type=int, default=0, help="只评测前 N 条（0=全量）")
-    parser.add_argument("--offset", type=int, default=0, help="从验证集第 N 条开始评测")
+    parser.add_argument("--model", default=BASE_MODEL_PATH)
+    parser.add_argument("--adapter", default=str(LORA_PATH))
+    parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--offset", type=int, default=0)
     args = parser.parse_args()
 
     model_path = Path(args.model).expanduser()
-    if not model_path.is_dir() or not (model_path / "config.json").is_file():
-        raise FileNotFoundError(f"本地模型目录不存在或缺少 config.json: {model_path}")
     adapter_path = Path(args.adapter).expanduser()
-    if not args.no_adapter and not (adapter_path / "adapter_config.json").is_file():
-        raise FileNotFoundError(f"LoRA 目录不存在: {adapter_path}（如只评测基座请加 --no-adapter）")
 
     records = load_jsonl(DATA_PATH)
     records = records[max(0, args.offset):]
@@ -389,7 +337,7 @@ def main() -> int:
         model=HFModelAPI(
             model_name="xiaopeng_hf_local",
             model_path=str(model_path),
-            adapter_path=str(adapter_path) if not args.no_adapter else None,
+            adapter_path=str(adapter_path),
         ),
         model_id="xiaopeng_hf_local",
         datasets=["xiaopeng_rules"],

@@ -9,7 +9,7 @@
     "eval_rewards/chosen": 8.308684349060059,
     "eval_rewards/margins": 0.1705910712480545,
     "eval_rewards/rejected": 8.138093948364258,
-    "eval_runtime": 1.8578,
-    "eval_samples_per_second": 2.691,
-    "eval_steps_per_second": 2.691
+    "eval_runtime": 7.096,
+    "eval_samples_per_second": 0.705,
+    "eval_steps_per_second": 0.705
 }

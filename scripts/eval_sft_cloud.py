@@ -1,6 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""云端版 SFT 模型评估（evalscope 1.x 官方框架 + vLLM 双卡推理后端，AutoDL 双卡 32G）。"""
+"""云端版 SFT 评估（EvalScope + HF 双卡，可选 vLLM）。
+
+原理：
+1. 读取 sft_validation，挂上种子 7 维规则。
+2. 默认 transformers device_map=auto，兼容 AutoDL CUDA 12.4 / PyTorch 2.5.1。
+3. 驱动足够新时可用 --backend vllm（TP=2）。
+4. 输出合格率、坏例、evalscope HTML。
+
+用法：
+    CUDA_VISIBLE_DEVICES=0,1 python scripts/eval_sft_cloud.py --backend hf --limit 5
+    CUDA_VISIBLE_DEVICES=0,1 python scripts/eval_sft_cloud.py --backend hf
+"""
 
 from __future__ import annotations
 
@@ -361,22 +372,16 @@ def write_report(limit: int) -> None:
 # ====================== 主流程 ======================
 def main() -> int:
     parser = argparse.ArgumentParser(description="云端 SFT 模型评估（evalscope + vLLM 双卡）")
-    parser.add_argument("--model", default=BASE_MODEL_PATH, help="基座模型路径")
-    parser.add_argument("--adapter", default=str(ADAPTER_PATH), help="LoRA adapter 路径")
-    parser.add_argument("--no-adapter", action="store_true", help="只评测基座模型，不挂载 LoRA")
-    parser.add_argument("--limit", type=int, default=0, help="只评测前 N 条（0=全量）")
-    parser.add_argument("--offset", type=int, default=0, help="从验证集第 N 条开始评测")
-    parser.add_argument("--tensor-parallel-size", type=int, default=2, help="vLLM tensor parallel 卡数（默认双卡 2）")
-    parser.add_argument("--backend", choices=("vllm", "hf"), default="hf",
-                        help="推理后端：hf=transformers 双卡（默认，兼容 AutoDL CUDA 12.4）；vllm=需驱动足够新")
+    parser.add_argument("--model", default=BASE_MODEL_PATH)
+    parser.add_argument("--adapter", default=str(ADAPTER_PATH))
+    parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--offset", type=int, default=0)
+    parser.add_argument("--tensor-parallel-size", type=int, default=2)
+    parser.add_argument("--backend", choices=("vllm", "hf"), default="hf")
     args = parser.parse_args()
 
     model_path = Path(args.model).expanduser()
-    if not model_path.is_dir() or not (model_path / "config.json").is_file():
-        raise FileNotFoundError(f"本地模型目录不存在或缺少 config.json: {model_path}")
     adapter_path = Path(args.adapter).expanduser()
-    if not args.no_adapter and not (adapter_path / "adapter_config.json").is_file():
-        raise FileNotFoundError(f"LoRA 目录不存在: {adapter_path}（如只评测基座请加 --no-adapter）")
 
     records = load_jsonl(DATA_PATH)
     records = records[max(0, args.offset):]
@@ -395,14 +400,14 @@ def main() -> int:
         model_api = HFModelAPI(
             model_name="xiaopeng_hf_cloud",
             model_path=str(model_path),
-            adapter_path=str(adapter_path) if not args.no_adapter else None,
+            adapter_path=str(adapter_path),
         )
         model_id = "xiaopeng_hf_cloud"
     else:
         model_api = VLLMModelAPI(
             model_name="xiaopeng_vllm_cloud",
             model_path=str(model_path),
-            adapter_path=str(adapter_path) if not args.no_adapter else None,
+            adapter_path=str(adapter_path),
             tensor_parallel_size=args.tensor_parallel_size,
         )
         model_id = "xiaopeng_vllm_cloud"

@@ -1,19 +1,22 @@
+"""云端 SFT 全量训练（AutoDL 双卡 / ZeRO-2 / Qwen2.5-7B / 3 Epochs）。
+
+原理：
+1. 固定 CUDA_VISIBLE_DEVICES=0,1。
+2. llamafactory-cli 检测到多卡会自己拉 torchrun，不要再套一层。
+3. 配置见 configs/sft_lora_cloud_zero2.yaml。
+
+用法：
+    python scripts/run_sft_cloud.py
+"""
+
 import os
 import subprocess
-import sys
 from pathlib import Path
 
-# 指定使用 0 和 1 号卡
 os.environ["CUDA_VISIBLE_DEVICES"] = "0,1"
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT_DIR / "configs" / "sft_lora_cloud_zero2.yaml"
 
 if __name__ == "__main__":
-    # 检测到多卡时 llamafactory-cli 会自动拉起 torchrun，切勿重复嵌套
-    cmd = [
-        "llamafactory-cli",
-        "train",
-        str(CONFIG_PATH),
-    ]
-    subprocess.run(cmd, cwd=ROOT_DIR, check=True)
+    subprocess.run(["llamafactory-cli", "train", str(CONFIG_PATH)], cwd=ROOT_DIR, check=True)

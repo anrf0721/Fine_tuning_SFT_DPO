@@ -1,19 +1,22 @@
-"""云端版 DPO 偏好数据构造（AutoDL 双卡 / vLLM）。
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""云端版 DPO 偏好数据构造（AutoDL 双卡 / 支持 HF 原生双卡与 vLLM 双后端）。
 
 原理（对齐尚硅谷智能汽车客服助手 5.4）：
 1. 问题来源：mixed 优先吃 SFT Bad Case，再用 sft_train 的用户问题补齐。
-2. 采样：同一问题用云端 SFT 模型一次生成 n 条回答（vLLM SamplingParams.n）。
+2. 采样：同一问题用云端 SFT 模型一次并发生成 n 条回答（HF num_return_sequences 或 vLLM SamplingParams）。
 3. 打分：8 维规则（facts / 追问 / 指引 / 违禁 / 人设 / 分点 / 完整度 / 工具）。
 4. 选对：最高分为 chosen，分差 >= min_score_gap 的低分为 rejected。
 5. 切分：按问题维度切 0.1 验证集，同一问题不跨集合。
-
-用法（AutoDL 项目根目录）：
-    CUDA_VISIBLE_DEVICES=0,1 python scripts/build_dpo_dataset_cloud.py --limit 10
-    CUDA_VISIBLE_DEVICES=0,1 python scripts/build_dpo_dataset_cloud.py --target-pairs 10000
 """
 
 import os
-os.environ.setdefault("CUDA_VISIBLE_DEVICES", "0,1")
+import sys
+
+# 修复 OMP 警告并设置双卡可见
+os.environ["OMP_NUM_THREADS"] = "4"
+if not os.environ.get("CUDA_VISIBLE_DEVICES"):
+    os.environ["CUDA_VISIBLE_DEVICES"] = "0,1"
 os.environ.setdefault("VLLM_USE_V1", "0")
 
 import argparse
@@ -21,10 +24,6 @@ import json
 import random
 import re
 from pathlib import Path
-
-from transformers import AutoTokenizer
-from vllm import LLM, SamplingParams
-from vllm.lora.request import LoRARequest
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE_MODEL_PATH = "/root/autodl-tmp/Qwen2.5-7B-Instruct"
@@ -46,14 +45,15 @@ TOOL_CALL_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL)
 
 # ====================== 基础 IO ======================
 def load_jsonl(path):
-    """按行读取 jsonl。"""
+    if not path.exists():
+        print(f"[警告] 文件不存在: {path}", file=sys.stderr)
+        return []
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def load_seed_map():
-    """seed_id -> 原始种子，供打分规则回查。"""
     seed_map = {}
-    for file_path in SEED_DIR.rglob("*.jsonl"):
+    for file_path in sorted(SEED_DIR.rglob("*.jsonl")):
         for rec in load_jsonl(file_path):
             if rec.get("seed_id"):
                 seed_map[rec["seed_id"]] = rec
@@ -61,7 +61,6 @@ def load_seed_map():
 
 
 def rules_from_seed(seed, rec_id=None):
-    """把种子业务约束转成 8 维打分规则。"""
     seed = seed or {}
     return {
         "seed_id": rec_id or seed.get("seed_id"),
@@ -77,7 +76,6 @@ def rules_from_seed(seed, rec_id=None):
 
 # ====================== 8 维打分 ======================
 def score_response(rules, text):
-    """按 8 维规则打分，返回 (得分, 扣分项)。不按长度加分。"""
     reasons = []
     if rules["required_facts"] and not all(fact in text for fact in rules["required_facts"]):
         reasons.append("facts")
@@ -106,7 +104,6 @@ def score_response(rules, text):
 
 # ====================== 问题来源 ======================
 def load_questions(source, limit, rng, seed_map):
-    """构造采样问题。mixed：Bad Case 全量优先，train 补齐。"""
     questions, seen = [], set()
 
     def add(question, rules, src):
@@ -135,18 +132,8 @@ def load_questions(source, limit, rng, seed_map):
     return questions[:limit] if limit else questions
 
 
-# ====================== 采样 / 选对 / 切分 ======================
-def generate(llm, lora, tokenizer, question, n_samples, max_new_tokens, temperature, top_p, seed):
-    """云端双卡一次采样 n 条回答。"""
-    messages = [{"role": "system", "content": SYS_PROMPT}, {"role": "user", "content": question["question"]}]
-    prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-    sampling = SamplingParams(n=n_samples, temperature=temperature, top_p=top_p, max_tokens=max_new_tokens, seed=seed)
-    outputs = llm.generate(prompt, sampling, lora_request=lora)
-    return [item.text.strip() for item in outputs[0].outputs]
-
-
+# ====================== 偏好选对 / 切分 / 写盘 ======================
 def build_preference_pairs(question, responses, min_score_gap):
-    """同问题内最高分为 chosen，分差足够的低分为 rejected。"""
     scored, seen = [], set()
     for text in responses:
         if len(text.strip()) < 10 or text in seen:
@@ -175,7 +162,6 @@ def build_preference_pairs(question, responses, min_score_gap):
 
 
 def split_by_question(pairs, val_ratio, rng):
-    """按问题切分，避免同一问题同时进入 train / validation。"""
     order = list(dict.fromkeys(p["question"] for p in pairs))
     rng.shuffle(order)
     val_set = set(order[:max(1, int(len(order) * val_ratio))] if order else [])
@@ -185,7 +171,6 @@ def split_by_question(pairs, val_ratio, rng):
 
 
 def write_dpo_jsonl(path, pairs):
-    """写出 LLaMA-Factory ShareGPT pairwise 格式。"""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as f:
         for pair in pairs:
@@ -203,10 +188,13 @@ def write_dpo_jsonl(path, pairs):
             }, ensure_ascii=False) + "\n")
 
 
+# ====================== 主流程 ======================
 def main():
-    parser = argparse.ArgumentParser(description="云端版 DPO 数据构造（vLLM 双卡）")
+    parser = argparse.ArgumentParser(description="云端版 DPO 数据构造（双卡）")
     parser.add_argument("--model", default=BASE_MODEL_PATH)
     parser.add_argument("--adapter", default=str(LORA_PATH))
+    parser.add_argument("--backend", choices=("hf", "vllm"), default="hf",
+                        help="推理后端：hf=原生双卡（推荐，兼容 CUDA 12.4）；vllm=张量并行")
     parser.add_argument("--source", choices=("mixed", "bad", "train"), default="mixed")
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--target-pairs", type=int, default=10000)
@@ -217,43 +205,98 @@ def main():
     parser.add_argument("--top-p", type=float, default=0.9)
     parser.add_argument("--max-new-tokens", type=int, default=512)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--tensor-parallel-size", type=int, default=2)
     args = parser.parse_args()
 
     rng = random.Random(args.seed)
     questions = load_questions(args.source, args.limit, rng, load_seed_map())
-    print(f"云端采样问题 {len(questions)} | 目标 {args.target_pairs} | TP={args.tensor_parallel_size}")
+    print(f"云端采样问题: {len(questions)} | 目标对数: {args.target_pairs} | 后端: {args.backend}")
 
-    llm = LLM(
-        model=args.model, enable_lora=True, max_lora_rank=128, max_model_len=4096,
-        gpu_memory_utilization=0.9, dtype="auto",
-        tensor_parallel_size=args.tensor_parallel_size, trust_remote_code=True,
-    )
-    lora = LoRARequest("sft_adapter", 1, args.adapter)
-    tokenizer = AutoTokenizer.from_pretrained(args.model, trust_remote_code=True)
+    # ================= 后端 1: HuggingFace 原生双卡流水线并行 =================
+    if args.backend == "hf":
+        import torch
+        from peft import PeftModel
+        from transformers import AutoModelForCausalLM, AutoTokenizer
 
+        tokenizer = AutoTokenizer.from_pretrained(args.model, trust_remote_code=True)
+        if tokenizer.pad_token_id is None:
+            tokenizer.pad_token_id = tokenizer.eos_token_id
+
+        print(f"正在加载基座模型并切分至双卡: {args.model}")
+        model = AutoModelForCausalLM.from_pretrained(
+            args.model,
+            torch_dtype=torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16,
+            device_map="auto",
+            trust_remote_code=True,
+        )
+        if args.adapter and Path(args.adapter).is_dir():
+            print(f"挂载 LoRA 权重: {args.adapter}")
+            model = PeftModel.from_pretrained(model, args.adapter, is_trainable=False)
+        model.eval()
+
+        def generate_fn(question, seed_val):
+            messages = [{"role": "system", "content": SYS_PROMPT}, {"role": "user", "content": question["question"]}]
+            prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+            inputs = tokenizer(prompt, return_tensors="pt").to(model.device)
+            torch.manual_seed(seed_val)
+            with torch.no_grad():
+                outputs = model.generate(
+                    **inputs,
+                    max_new_tokens=args.max_new_tokens,
+                    do_sample=True,
+                    temperature=args.temperature,
+                    top_p=args.top_p,
+                    num_return_sequences=args.samples_per_prompt,  # 单次前向并发产出 N 条
+                    pad_token_id=tokenizer.pad_token_id,
+                )
+            input_len = inputs["input_ids"].shape[1]
+            return [tokenizer.decode(out[input_len:], skip_special_tokens=True).strip() for out in outputs]
+
+    # ================= 后端 2: vLLM 双卡张量并行 =================
+    else:
+        from transformers import AutoTokenizer
+        from vllm import LLM, SamplingParams
+        from vllm.lora.request import LoRARequest
+
+        llm = LLM(
+            model=args.model, enable_lora=bool(args.adapter), max_lora_rank=128,
+            max_model_len=4096, gpu_memory_utilization=0.9, dtype="auto",
+            tensor_parallel_size=2, trust_remote_code=True,
+        )
+        lora = LoRARequest("sft_adapter", 1, args.adapter) if args.adapter else None
+        tokenizer = AutoTokenizer.from_pretrained(args.model, trust_remote_code=True)
+
+        def generate_fn(question, seed_val):
+            messages = [{"role": "system", "content": SYS_PROMPT}, {"role": "user", "content": question["question"]}]
+            prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+            sampling = SamplingParams(
+                n=args.samples_per_prompt, temperature=args.temperature,
+                top_p=args.top_p, max_tokens=args.max_new_tokens, seed=seed_val,
+            )
+            outputs = llm.generate(prompt, sampling, lora_request=lora)
+            return [item.text.strip() for item in outputs[0].outputs]
+
+    # ================= 采样与数据构建闭环 =================
     pairs, sample_logs = [], []
     for index, question in enumerate(questions, 1):
         if len(pairs) >= args.target_pairs:
             break
-        responses = generate(
-            llm, lora, tokenizer, question, args.samples_per_prompt, args.max_new_tokens,
-            args.temperature, args.top_p, args.seed * 10000 + index * 100,
-        )
+        responses = generate_fn(question, args.seed * 10000 + index * 100)
         for sample_index, text in enumerate(responses):
             sample_logs.append({"index": index, "sample_index": sample_index, "text": text})
         new_pairs = build_preference_pairs(question, responses, args.min_score_gap)
         pairs.extend(new_pairs)
-        print(f"  [{index}/{len(questions)}] +{len(new_pairs)} 累计 {len(pairs)}")
+        print(f"  [{index}/{len(questions)}] +{len(new_pairs)} 偏好对 | 累计: {len(pairs)}")
 
     train_pairs, val_pairs = split_by_question(pairs, args.val_ratio, rng)
     write_dpo_jsonl(DPO_TRAIN_PATH, train_pairs)
     write_dpo_jsonl(DPO_VAL_PATH, val_pairs)
     DPO_SAMPLES_PATH.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in sample_logs), encoding="utf-8")
-    print(f"train {len(train_pairs)} -> {DPO_TRAIN_PATH}")
-    print(f"val   {len(val_pairs)} -> {DPO_VAL_PATH}")
+    print(f"\n=== DPO 数据构建完成 ===")
+    print(f"训练集: {len(train_pairs)} 条 -> {DPO_TRAIN_PATH}")
+    print(f"验证集: {len(val_pairs)} 条 -> {DPO_VAL_PATH}")
+    print(f"采样日志: {len(sample_logs)} 条 -> {DPO_SAMPLES_PATH}")
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    sys.exit(main())

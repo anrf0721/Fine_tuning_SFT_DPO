@@ -1,11 +1,14 @@
-"""Slim SFT dataset builder for 小鹏汽车官方智能客服「小P」。
+"""构造 SFT 训练/验证数据（小鹏官方客服「小P」）。
 
-- 训练 9000 / 验证 1000 精确数量
-- 保留小P人设、SLOT_POOLS、variation_slots、precise/urgent/colloquial 三语气
-- 金标回答写入 required_facts / 带问号追问 / required_actions，对齐 7 维评测
-- 工具调用仅基础结构
-- while + 内容哈希去重
-- --mode 默认 full，支持无参直接运行
+原理：
+1. 读 data/v2/seeds 的 train / validation 种子。
+2. 三语气扩写用户问；金标写入 required_facts / 带问号追问 / required_actions。
+3. 人设固定：小P / 鹏友 / 温馨提示 + 分点。
+4. while + 内容哈希去重，精确 9000 / 1000 条。
+
+用法：
+    python scripts/build_dataset.py
+    python scripts/build_dataset.py smoke
 """
 
 import argparse

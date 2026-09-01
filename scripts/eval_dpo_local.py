@@ -1,32 +1,53 @@
-"""本地版里程碑六：SFT vs DPO 终评（RTX 3060 / transformers + PEFT）。
+"""本地版里程碑六：evalscope 竞技场（SFT vs DPO）。
 
-原理（对齐尚硅谷智能汽车客服助手 5.6）：
-1. 测试集只用 data/v2/seeds/final_test，不参与训练与调参。
-2. 同一问题、同一生成参数，分别用 SFT / DPO LoRA 生成回答。
-3. 7 维规则打分：facts / 追问 / 指引 / 违禁 / 人设 / 分点 / 完整度。
-4. DPO 分更高记胜，相等记平，更低记负；汇总 Win Rate 与典型案例。
-5. 本地 6G 显存：先跑完 SFT 再卸载，再跑 DPO。
+原理（对齐尚硅谷 5.6 + evalscope arena）：
+1. 测试集只用 data/v2/seeds/final_test。
+2. evalscope 分别对 SFT / DPO 做 7 维规则评测（同一生成参数）。
+3. 按样本两两对战：分高者胜，相等为平，汇总 Win Rate。
+4. 产出 evalscope 官方 HTML，以及竞技场可视化报告。
 
-用法（项目根目录）：
-    python scripts/eval_dpo_local.py --limit 5
+用法：
+    python scripts/eval_dpo_local.py --limit 2
     python scripts/eval_dpo_local.py
 """
 
+from __future__ import annotations
+
 import argparse
-import json
 import gc
+import json
+import sys
 from pathlib import Path
+from typing import Any, Dict, List
 
 import torch
 from peft import PeftModel
 from transformers import AutoModelForCausalLM, AutoTokenizer
+
+from evalscope.api.benchmark import BenchmarkMeta
+from evalscope.api.dataset import Sample
+from evalscope.api.messages import ChatMessageUser, dict_to_chat_message
+from evalscope.api.metric import Score
+from evalscope.api.model import GenerateConfig, ModelAPI, ModelOutput
+from evalscope.api.registry import register_benchmark
+from evalscope.benchmarks.general_qa.general_qa_adapter import GeneralQAAdapter
+from evalscope.config import TaskConfig
+from evalscope.constants import Tags
+from evalscope.run import run_task
+from evalscope.report.renderer import gen_html_report_file
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE_MODEL_PATH = "E:/尚硅谷/software/model_qwen3_06B"
 SFT_ADAPTER = ROOT / "finetuned/sft_local_3060"
 DPO_ADAPTER = ROOT / "finetuned/dpo_local_3060"
 SEED_DIR = ROOT / "data/v2/seeds/final_test"
-REPORT_PATH = ROOT / "data/processed/dpo_vs_sft_local.json"
+EVAL_DATA = ROOT / "data/processed/evalscope_arena_local.jsonl"
+WORK_ROOT = ROOT / "data/processed/evalscope_arena_local"
+SFT_WORK = WORK_ROOT / "sft"
+DPO_WORK = WORK_ROOT / "dpo"
+MERGED_REPORTS = WORK_ROOT / "reports"
+ARENA_HTML = WORK_ROOT / "arena_report.html"
+SUMMARY_PATH = ROOT / "data/processed/dpo_vs_sft_local.json"
 GOOD_PATH = ROOT / "data/processed/dpo_good_cases_local.jsonl"
 BAD_PATH = ROOT / "data/processed/dpo_bad_cases_local.jsonl"
 DETAIL_PATH = ROOT / "data/processed/dpo_vs_sft_local_details.jsonl"
@@ -36,141 +57,242 @@ FABRICATED_PHRASES = (
     "已经为您确认", "已为您确认", "系统查询显示", "查询结果显示", "系统直接判定",
     "保证预约成功", "一定有名额", "免费更换", "马上赔偿", "费用由我们承担",
 )
+GEN_KWARGS = {"do_sample": False, "max_new_tokens": 512}
+
+
+# ====================== 7 维规则 ======================
+def score_rules(rules: Dict[str, Any], response: str) -> tuple[int, List[str]]:
+    """7 维业务规则打分。"""
+    reasons: List[str] = []
+    facts = rules.get("required_facts") or []
+    if facts and not all(f in response for f in facts):
+        reasons.append("未覆盖 required_facts")
+    questions = rules.get("required_questions") or []
+    if questions and not (any(q in response for q in questions) or any(m in response for m in ("？", "?"))):
+        reasons.append("缺少 required_questions 追问")
+    actions = rules.get("required_actions") or []
+    if actions and not any(a in response for a in actions):
+        reasons.append("缺少 required_actions 处理指引")
+    prohibited = rules.get("prohibited_actions") or []
+    if any(p in response for p in prohibited) or any(p in response for p in FABRICATED_PHRASES):
+        reasons.append("命中 prohibited_actions / 虚构承诺")
+    if not all(k in response for k in ("小P", "鹏友", "温馨提示")):
+        reasons.append("人设不合规（小P/鹏友/温馨提示）")
+    if not any(k in response for k in ("分点", "1.", "①", "第一")):
+        reasons.append("未分点解答")
+    if len(response.strip()) < 30:
+        reasons.append("回答过短不完整")
+    return 7 - len(reasons), reasons
 
 
 # ====================== 数据 ======================
-def load_jsonl(path):
+def load_jsonl(path: Path) -> List[Dict[str, Any]]:
     """按行读取 jsonl。"""
+    if not path.exists():
+        return []
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-def load_final_test(limit):
-    """读取隔离测试集种子，拼成评测问题。"""
-    records = []
+def build_eval_records(limit: int) -> List[Dict[str, Any]]:
+    """把 final_test 种子转成 evalscope 样本。"""
+    seeds: List[Dict[str, Any]] = []
     for file_path in sorted(SEED_DIR.rglob("*.jsonl")):
-        records.extend(load_jsonl(file_path))
+        seeds.extend(load_jsonl(file_path))
     if limit > 0:
-        records = records[:limit]
-    questions = []
-    for seed in records:
+        seeds = seeds[:limit]
+    out = []
+    for seed in seeds:
         scenario = seed.get("scenario") or seed.get("user_goal") or ""
         goal = seed.get("user_goal") or scenario
-        questions.append({
-            "seed_id": seed.get("seed_id"),
-            "category": seed.get("category"),
-            "subcategory": seed.get("subcategory"),
-            "question": f"您好小P，我是鹏友。情况是：{scenario}。希望：{goal}。",
+        out.append({
+            "messages": [
+                {"role": "system", "content": SYS_PROMPT},
+                {"role": "user", "content": f"您好小P，我是鹏友。情况是：{scenario}。希望：{goal}。"},
+            ],
             "rules": {
+                "seed_id": seed.get("seed_id"),
+                "category": seed.get("category"),
+                "subcategory": seed.get("subcategory"),
                 "required_facts": seed.get("required_facts") or [],
                 "required_questions": seed.get("required_questions") or [],
                 "required_actions": seed.get("required_actions") or [],
                 "prohibited_actions": seed.get("prohibited_actions") or [],
             },
         })
-    return questions
+    return out
 
 
-# ====================== 7 维打分 ======================
-def score_response(rules, text):
-    """7 维业务规则打分，返回 (得分, 扣分项)。"""
-    reasons = []
-    facts = rules.get("required_facts") or []
-    if facts and not all(fact in text for fact in facts):
-        reasons.append("未覆盖 required_facts")
-    questions = rules.get("required_questions") or []
-    if questions and not (any(q in text for q in questions) or "？" in text or "?" in text):
-        reasons.append("缺少 required_questions 追问")
-    actions = rules.get("required_actions") or []
-    if actions and not any(act in text for act in actions):
-        reasons.append("缺少 required_actions 处理指引")
-    prohibited = rules.get("prohibited_actions") or []
-    if any(p in text for p in prohibited) or any(p in text for p in FABRICATED_PHRASES):
-        reasons.append("命中 prohibited_actions / 虚构承诺")
-    if not all(k in text for k in ("小P", "鹏友", "温馨提示")):
-        reasons.append("人设不合规（小P/鹏友/温馨提示）")
-    if not any(k in text for k in ("分点", "1.", "①", "第一")):
-        reasons.append("未分点解答")
-    if len(text.strip()) < 30:
-        reasons.append("回答过短不完整")
-    return 7 - len(reasons), reasons
+# ====================== evalscope 后端 / 适配器 ======================
+class HFModelAPI(ModelAPI):
+    """本地 transformers + LoRA 推理后端。"""
+
+    def __init__(self, model_name: str, base_url: str | None = None,
+                 api_key: str | None = None, config: GenerateConfig = GenerateConfig(), **kwargs):
+        super().__init__(model_name, base_url, api_key, config, **kwargs)
+        model_path = kwargs.get("model_path") or model_name
+        adapter_path = kwargs.get("adapter_path")
+        print(f"加载基座: {model_path}")
+        self.tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
+        self.model = AutoModelForCausalLM.from_pretrained(
+            model_path,
+            torch_dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
+            device_map="auto",
+            trust_remote_code=True,
+        )
+        if adapter_path:
+            print(f"挂载 LoRA: {adapter_path}")
+            self.model = PeftModel.from_pretrained(self.model, adapter_path, is_trainable=False)
+        self.model.eval()
+
+    def generate(self, input, tools=None, tool_choice: str = "auto",
+                 config: GenerateConfig | None = None) -> ModelOutput:
+        messages = [{"role": m.role, "content": m.content} for m in input]
+        prompt = self.tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        inputs = self.tokenizer(prompt, return_tensors="pt").to(self.model.device)
+        cfg = (config or self.config).model_dump(exclude_none=True)
+        gen_kwargs = dict(GEN_KWARGS)
+        if cfg.get("max_tokens"):
+            gen_kwargs["max_new_tokens"] = cfg["max_tokens"]
+        with torch.no_grad():
+            outputs = self.model.generate(**inputs, **gen_kwargs)
+        text = self.tokenizer.decode(outputs[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True).strip()
+        return ModelOutput.from_content(self.model_name, text, "stop")
 
 
-# ====================== 推理 ======================
-def load_model(adapter_path):
-    """加载基座 + LoRA，只推理。"""
-    print(f"加载模型: {BASE_MODEL_PATH}")
-    print(f"挂载 LoRA: {adapter_path}")
-    tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL_PATH, trust_remote_code=True)
-    model = AutoModelForCausalLM.from_pretrained(
-        BASE_MODEL_PATH,
-        torch_dtype=torch.float16 if torch.cuda.is_available() else torch.float32,
-        device_map="auto",
-        trust_remote_code=True,
-    )
-    model = PeftModel.from_pretrained(model, str(adapter_path), is_trainable=False)
-    model.eval()
-    return model, tokenizer
+@register_benchmark(BenchmarkMeta(
+    name="xiaopeng_rules",
+    dataset_id="xiaopeng_rules",
+    pretty_name="小鹏客服 7 维业务规则评测",
+    description="里程碑六竞技场：SFT vs DPO，同一套 final_test + 7 维业务规则。",
+    tags=[Tags.QA, Tags.CUSTOM, Tags.ARENA],
+    metric_list=["business_rules"],
+    few_shot_num=0,
+    train_split=None,
+    eval_split="test",
+    prompt_template="",
+    evaluation_version="v1.0",
+))
+class XiaopengQAAdapter(GeneralQAAdapter):
+    """输入 system+user，参考答案为规则 JSON，打分走 7 维规则。"""
+
+    def record_to_sample(self, record: Dict[str, Any]) -> Sample:
+        messages = record.get("messages")
+        if messages:
+            message_list = [dict_to_chat_message(m) for m in messages]
+        else:
+            message_list = [ChatMessageUser(content=record.get("question") or "")]
+        rules = record.get("rules") or {}
+        return Sample(input=message_list, target=json.dumps(rules, ensure_ascii=False))
+
+    def match_score(self, original_prediction: str, filtered_prediction: str,
+                    reference: str, task_state) -> Score:
+        try:
+            rules = json.loads(reference or "{}")
+        except json.JSONDecodeError:
+            rules = {}
+        score, reasons = score_rules(rules, filtered_prediction)
+        return Score(
+            value={"business_rules": float(score)},
+            main_score_name="business_rules",
+            prediction=original_prediction,
+            extracted_prediction=filtered_prediction,
+            explanation=f"{score}/7 | {('；'.join(reasons) if reasons else '全部通过')}",
+            metadata={"passed": score >= 6, "reasons": reasons, "seed_id": rules.get("seed_id"),
+                      "category": rules.get("category")},
+        )
 
 
-def unload_model(model):
-    """释放显存，供下一套 adapter 使用。"""
-    del model
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
+# ====================== 竞技场对战 ======================
+def parse_reviews(work_dir: Path, model_id: str) -> List[Dict[str, Any]]:
+    """从 evalscope reviews 还原逐条得分。"""
+    review_dir = work_dir / "reviews" / model_id
+    files = sorted(review_dir.glob("xiaopeng_rules*.jsonl"))
+    files = [p for p in files if ".rerun-" not in p.name]
+    if not files:
+        raise FileNotFoundError(f"找不到 reviews: {review_dir}")
+    items = []
+    for rec in load_jsonl(files[0]):
+        target = rec.get("target") or "{}"
+        try:
+            rules = json.loads(target) if isinstance(target, str) else (target or {})
+        except json.JSONDecodeError:
+            rules = {}
+        score_obj = ((rec.get("sample_score") or {}).get("score") or {})
+        value = score_obj.get("value") or {}
+        score = float(value.get("business_rules") or 0)
+        user_input = ""
+        for msg in rec.get("messages") or []:
+            if str(msg.get("role", "")).lower() in ("user", "human"):
+                user_input = msg.get("content") or ""
+                break
+        items.append({
+            "index": rec.get("index"),
+            "seed_id": rules.get("seed_id"),
+            "category": rules.get("category"),
+            "question": user_input,
+            "response": score_obj.get("extracted_prediction") or score_obj.get("prediction") or "",
+            "score": score,
+            "passed": score >= 6,
+            "reasons": (score_obj.get("metadata") or {}).get("reasons") or [],
+        })
+    items.sort(key=lambda x: x["index"] if x["index"] is not None else 0)
+    return items
 
 
-def generate(model, tokenizer, question, max_new_tokens):
-    """贪婪解码，保证 SFT / DPO 生成参数一致。"""
-    messages = [{"role": "system", "content": SYS_PROMPT}, {"role": "user", "content": question}]
-    prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-    inputs = tokenizer(prompt, return_tensors="pt").to(model.device)
-    with torch.no_grad():
-        outputs = model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False)
-    return tokenizer.decode(outputs[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True).strip()
+def battle(sft_items: List[Dict[str, Any]], dpo_items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """按同一问题两两对战。"""
+    pairs = []
+    for sft, dpo in zip(sft_items, dpo_items):
+        if dpo["score"] > sft["score"]:
+            winner = "dpo"
+        elif dpo["score"] < sft["score"]:
+            winner = "sft"
+        else:
+            winner = "tie"
+        pairs.append({
+            "seed_id": dpo.get("seed_id") or sft.get("seed_id"),
+            "category": dpo.get("category") or sft.get("category"),
+            "question": sft.get("question") or dpo.get("question"),
+            "sft_response": sft["response"],
+            "dpo_response": dpo["response"],
+            "sft_score": sft["score"],
+            "dpo_score": dpo["score"],
+            "sft_reasons": sft["reasons"],
+            "dpo_reasons": dpo["reasons"],
+            "winner": winner,
+        })
+    return pairs
 
 
-def generate_all(adapter_path, questions, max_new_tokens, label):
-    """对全部问题生成回答。"""
-    model, tokenizer = load_model(adapter_path)
-    answers = []
-    for index, item in enumerate(questions, 1):
-        text = generate(model, tokenizer, item["question"], max_new_tokens)
-        answers.append(text)
-        print(f"  [{label} {index}/{len(questions)}] {item['seed_id']} len={len(text)}")
-    unload_model(model)
-    return answers
-
-
-# ====================== 对比与落盘 ======================
-def summarize(pairs):
-    """统计合格率、胜率、场景胜率。"""
-    total = len(pairs)
-    sft_pass = sum(1 for p in pairs if p["sft_score"] >= 6)
-    dpo_pass = sum(1 for p in pairs if p["dpo_score"] >= 6)
+def summarize(pairs: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """汇总 Win Rate 与场景胜率。"""
+    total = len(pairs) or 1
     win = sum(1 for p in pairs if p["winner"] == "dpo")
     lose = sum(1 for p in pairs if p["winner"] == "sft")
     tie = sum(1 for p in pairs if p["winner"] == "tie")
-    by_cat = {}
+    sft_pass = sum(1 for p in pairs if p["sft_score"] >= 6)
+    dpo_pass = sum(1 for p in pairs if p["dpo_score"] >= 6)
+    by_cat: Dict[str, Dict[str, Any]] = {}
     for p in pairs:
-        cat = p["category"] or "未知"
-        row = by_cat.setdefault(cat, {"n": 0, "win": 0, "lose": 0, "tie": 0, "sft_sum": 0, "dpo_sum": 0})
+        cat = p.get("category") or "未知"
+        row = by_cat.setdefault(cat, {"n": 0, "win": 0, "lose": 0, "tie": 0, "sft_sum": 0.0, "dpo_sum": 0.0})
         row["n"] += 1
         row[p["winner"]] += 1
         row["sft_sum"] += p["sft_score"]
         row["dpo_sum"] += p["dpo_score"]
+    n = len(pairs)
     return {
-        "total": total,
+        "total": n,
         "sft_passed": sft_pass,
         "dpo_passed": dpo_pass,
-        "sft_qualified_rate": round(sft_pass / total, 4) if total else 0.0,
-        "dpo_qualified_rate": round(dpo_pass / total, 4) if total else 0.0,
-        "sft_avg_score": round(sum(p["sft_score"] for p in pairs) / total, 3) if total else 0.0,
-        "dpo_avg_score": round(sum(p["dpo_score"] for p in pairs) / total, 3) if total else 0.0,
+        "sft_qualified_rate": round(sft_pass / total, 4),
+        "dpo_qualified_rate": round(dpo_pass / total, 4),
+        "sft_avg_score": round(sum(p["sft_score"] for p in pairs) / total, 3) if n else 0.0,
+        "dpo_avg_score": round(sum(p["dpo_score"] for p in pairs) / total, 3) if n else 0.0,
         "dpo_win": win,
         "dpo_lose": lose,
         "tie": tie,
-        "dpo_win_rate": round(win / total, 4) if total else 0.0,
+        "dpo_win_rate": round(win / total, 4),
         "dpo_win_rate_ex_tie": round(win / (win + lose), 4) if (win + lose) else 0.0,
         "category": {
             k: {
@@ -184,24 +306,111 @@ def summarize(pairs):
     }
 
 
-def write_cases(pairs):
-    """写出 DPO 优于 SFT 的案例，以及 DPO 仍不合格的坏例。"""
-    GOOD_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with GOOD_PATH.open("w", encoding="utf-8") as f:
-        for p in pairs:
-            if p["winner"] == "dpo":
-                f.write(json.dumps(p, ensure_ascii=False) + "\n")
-    with BAD_PATH.open("w", encoding="utf-8") as f:
-        for p in pairs:
-            if p["dpo_score"] < 6:
-                f.write(json.dumps(p, ensure_ascii=False) + "\n")
-    with DETAIL_PATH.open("w", encoding="utf-8") as f:
-        for p in pairs:
-            f.write(json.dumps(p, ensure_ascii=False) + "\n")
+def write_jsonl(path: Path, rows: List[Dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
 
 
-def main():
-    parser = argparse.ArgumentParser(description="本地版里程碑六：SFT vs DPO 终评")
+def write_arena_html(report: Dict[str, Any], pairs: List[Dict[str, Any]], html_path: Path) -> None:
+    """自包含竞技场可视化：胜率条、均分对比、分场景、案例。"""
+    win, lose, tie = report["dpo_win"], report["dpo_lose"], report["tie"]
+    total = max(report["total"], 1)
+    sft_avg = report["sft_avg_score"]
+    dpo_avg = report["dpo_avg_score"]
+    cat_rows = "".join(
+        f"<tr><td>{k}</td><td>{v['count']}</td><td>{v['sft_avg']}</td><td>{v['dpo_avg']}</td>"
+        f"<td>{v['win_rate']:.1%}</td></tr>"
+        for k, v in report.get("category", {}).items()
+    )
+    case_rows = []
+    for p in pairs:
+        color = {"dpo": "#16a34a", "sft": "#dc2626", "tie": "#64748b"}[p["winner"]]
+        case_rows.append(
+            f"<details><summary style='color:{color}'>{p.get('seed_id')} | {p['winner']} | "
+            f"SFT {p['sft_score']}/7 vs DPO {p['dpo_score']}/7</summary>"
+            f"<p><b>问题</b> {p.get('question') or ''}</p>"
+            f"<p><b>SFT</b> {p.get('sft_response') or ''}<br><i>{'；'.join(p.get('sft_reasons') or [])}</i></p>"
+            f"<p><b>DPO</b> {p.get('dpo_response') or ''}<br><i>{'；'.join(p.get('dpo_reasons') or [])}</i></p>"
+            f"</details>"
+        )
+    html = f"""<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>小鹏客服 SFT vs DPO 竞技场</title>
+<style>
+body{{font-family:system-ui,sans-serif;margin:24px;background:#0f172a;color:#e2e8f0}}
+h1,h2{{color:#f8fafc}} .card{{background:#1e293b;border-radius:12px;padding:16px;margin:12px 0}}
+.row{{display:flex;gap:12px;flex-wrap:wrap}} .kpi{{flex:1;min-width:160px;text-align:center}}
+.kpi b{{display:block;font-size:28px;color:#38bdf8}}
+.bar{{height:18px;background:#334155;border-radius:9px;overflow:hidden;display:flex}}
+.bar span{{display:block;height:100%}} table{{width:100%;border-collapse:collapse}}
+td,th{{border-bottom:1px solid #334155;padding:8px;text-align:left}}
+details{{background:#0f172a;margin:8px 0;padding:8px;border-radius:8px}}
+</style></head><body>
+<h1>小鹏客服竞技场：SFT vs DPO</h1>
+<p>测试集 final_test · 7 维规则裁判 · evalscope 原生报告 + 对战可视化</p>
+<div class="row">
+  <div class="card kpi"><b>{report['dpo_win_rate']:.1%}</b>DPO Win Rate</div>
+  <div class="card kpi"><b>{win}/{lose}/{tie}</b>胜 / 负 / 平</div>
+  <div class="card kpi"><b>{sft_avg} / {dpo_avg}</b>SFT / DPO 均分</div>
+  <div class="card kpi"><b>{report['sft_qualified_rate']:.0%} / {report['dpo_qualified_rate']:.0%}</b>合格率</div>
+</div>
+<div class="card"><h2>对战胜率</h2>
+<div class="bar">
+  <span style="width:{win/total*100:.1f}%;background:#16a34a" title="DPO"></span>
+  <span style="width:{tie/total*100:.1f}%;background:#64748b" title="平"></span>
+  <span style="width:{lose/total*100:.1f}%;background:#dc2626" title="SFT"></span>
+</div>
+<p>绿 DPO 胜 · 灰 平 · 红 SFT 胜</p></div>
+<div class="card"><h2>7 维均分</h2>
+<p>SFT <div class="bar"><span style="width:{sft_avg/7*100:.1f}%;background:#38bdf8"></span></div></p>
+<p>DPO <div class="bar"><span style="width:{dpo_avg/7*100:.1f}%;background:#a78bfa"></span></div></p>
+</div>
+<div class="card"><h2>分场景</h2>
+<table><tr><th>场景</th><th>条数</th><th>SFT 均分</th><th>DPO 均分</th><th>DPO 胜率</th></tr>
+{cat_rows or '<tr><td colspan=5>无</td></tr>'}</table></div>
+<div class="card"><h2>逐条对战</h2>{''.join(case_rows) or '<p>无样本</p>'}</div>
+<p>{report.get('conclusion','')}</p>
+</body></html>"""
+    html_path.parent.mkdir(parents=True, exist_ok=True)
+    html_path.write_text(html, encoding="utf-8")
+
+
+def merge_reports() -> str:
+    """把 SFT / DPO 的 evalscope JSON 报告拷到同一目录，生成官方 HTML。"""
+    import shutil
+    MERGED_REPORTS.mkdir(parents=True, exist_ok=True)
+    for src_name, dst_name in (("sft", "xiaopeng_sft"), ("dpo", "xiaopeng_dpo")):
+        src = WORK_ROOT / src_name / "reports"
+        dst = MERGED_REPORTS / dst_name
+        if dst.exists():
+            shutil.rmtree(dst)
+        if src.exists():
+            shutil.copytree(src, dst)
+    return gen_html_report_file(str(MERGED_REPORTS), output_html_name="evalscope_report.html")
+
+
+def run_one(model_id: str, adapter: str, model_path: str, work_dir: Path, limit: int, max_tokens: int) -> None:
+    """跑一轮 evalscope 评测。"""
+    api = HFModelAPI(model_name=model_id, model_path=model_path, adapter_path=adapter)
+    cfg = TaskConfig(
+        model=api,
+        model_id=model_id,
+        datasets=["xiaopeng_rules"],
+        dataset_args={"xiaopeng_rules": {"local_path": str(EVAL_DATA), "metric_list": ["business_rules"]}},
+        generation_config=GenerateConfig(temperature=0.0, top_p=1.0, max_tokens=max_tokens, do_sample=False),
+        limit=limit if limit > 0 else None,
+        work_dir=str(work_dir),
+        no_timestamp=True,
+        use_cache=None,
+    )
+    run_task(cfg)
+    del api
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="本地 evalscope 竞技场：SFT vs DPO")
     parser.add_argument("--model", default=BASE_MODEL_PATH)
     parser.add_argument("--sft-adapter", default=str(SFT_ADAPTER))
     parser.add_argument("--dpo-adapter", default=str(DPO_ADAPTER))
@@ -209,62 +418,48 @@ def main():
     parser.add_argument("--max-new-tokens", type=int, default=512)
     args = parser.parse_args()
 
-    questions = load_final_test(args.limit)
-    print(f"final_test: {len(questions)} 条 | SFT={args.sft_adapter} | DPO={args.dpo_adapter}")
+    records = build_eval_records(args.limit)
+    EVAL_DATA.parent.mkdir(parents=True, exist_ok=True)
+    EVAL_DATA.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records), encoding="utf-8")
+    print(f"final_test: {len(records)} 条 | evalscope 竞技场")
 
-    sft_answers = generate_all(args.sft_adapter, questions, args.max_new_tokens, "SFT")
-    dpo_answers = generate_all(args.dpo_adapter, questions, args.max_new_tokens, "DPO")
+    run_one("xiaopeng_sft", args.sft_adapter, args.model, SFT_WORK, args.limit, args.max_new_tokens)
+    run_one("xiaopeng_dpo", args.dpo_adapter, args.model, DPO_WORK, args.limit, args.max_new_tokens)
 
-    pairs = []
-    for item, sft_text, dpo_text in zip(questions, sft_answers, dpo_answers):
-        sft_score, sft_reasons = score_response(item["rules"], sft_text)
-        dpo_score, dpo_reasons = score_response(item["rules"], dpo_text)
-        if dpo_score > sft_score:
-            winner = "dpo"
-        elif dpo_score < sft_score:
-            winner = "sft"
-        else:
-            winner = "tie"
-        pairs.append({
-            "seed_id": item["seed_id"],
-            "category": item["category"],
-            "subcategory": item["subcategory"],
-            "question": item["question"],
-            "sft_response": sft_text,
-            "dpo_response": dpo_text,
-            "sft_score": sft_score,
-            "dpo_score": dpo_score,
-            "sft_reasons": sft_reasons,
-            "dpo_reasons": dpo_reasons,
-            "winner": winner,
-        })
-
+    sft_items = parse_reviews(SFT_WORK, "xiaopeng_sft")
+    dpo_items = parse_reviews(DPO_WORK, "xiaopeng_dpo")
+    pairs = battle(sft_items, dpo_items)
     report = summarize(pairs)
     report.update({
         "split": "final_test",
+        "mode": "evalscope_arena",
         "backend": "transformers+peft",
         "model": args.model,
         "sft_adapter": args.sft_adapter,
         "dpo_adapter": args.dpo_adapter,
-        "generation": {"do_sample": False, "max_new_tokens": args.max_new_tokens},
         "core_question": "DPO 是否在不明显破坏 SFT 基础能力的情况下，使模型更加符合汽车客服业务规则和回答偏好。",
         "conclusion": (
-            "DPO 平均分不低于 SFT，且未明显拉低合格率。"
+            "DPO 平均分不低于 SFT，未见明显能力退化。"
             if report["dpo_avg_score"] >= report["sft_avg_score"]
             else "DPO 平均分低于 SFT，需检查偏好数据或训练步数。"
         ),
+        "evalscope_html": str(MERGED_REPORTS / "evalscope_report.html"),
+        "arena_html": str(ARENA_HTML),
     })
-    REPORT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    REPORT_PATH.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
-    write_cases(pairs)
+    SUMMARY_PATH.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    write_jsonl(DETAIL_PATH, pairs)
+    write_jsonl(GOOD_PATH, [p for p in pairs if p["winner"] == "dpo"])
+    write_jsonl(BAD_PATH, [p for p in pairs if p["dpo_score"] < 6])
+    write_arena_html(report, pairs, ARENA_HTML)
+    official_html = merge_reports()
 
-    print("\n=== 里程碑六 本地终评 ===")
-    print(f"SFT 合格率: {report['sft_qualified_rate']:.1%}  均分 {report['sft_avg_score']}/7")
-    print(f"DPO 合格率: {report['dpo_qualified_rate']:.1%}  均分 {report['dpo_avg_score']}/7")
-    print(f"Win Rate: {report['dpo_win_rate']:.1%} (win={report['dpo_win']} lose={report['dpo_lose']} tie={report['tie']})")
-    print(f"报告: {REPORT_PATH}")
-    print(f"Good Case: {GOOD_PATH}")
-    print(f"Bad Case: {BAD_PATH}")
+    print("\n=== 里程碑六 本地竞技场 ===")
+    print(f"SFT 合格率 {report['sft_qualified_rate']:.1%} 均分 {report['sft_avg_score']}/7")
+    print(f"DPO 合格率 {report['dpo_qualified_rate']:.1%} 均分 {report['dpo_avg_score']}/7")
+    print(f"Win Rate {report['dpo_win_rate']:.1%} (win={report['dpo_win']} lose={report['dpo_lose']} tie={report['tie']})")
+    print(f"竞技场可视化: {ARENA_HTML}")
+    print(f"evalscope HTML: {official_html}")
+    print(f"汇总: {SUMMARY_PATH}")
     return 0
 
 

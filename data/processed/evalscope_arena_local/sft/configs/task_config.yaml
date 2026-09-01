@@ -1,0 +1,99 @@
+agent_config: null
+analysis_report: false
+api_key: '**********'
+api_url: null
+chat_template: null
+collect_perf: true
+dataset_args:
+  xiaopeng_rules:
+    local_path: C:\python file\kb_0515\customer_service_agent\data\processed\evalscope_arena_local.jsonl
+    metric_list:
+    - business_rules
+dataset_dir: C:\Users\ZhuanZ/.cache/modelscope/hub\datasets
+dataset_hub: modelscope
+datasets:
+- xiaopeng_rules
+debug: false
+enable_progress_tracker: false
+eval_backend: Native
+eval_batch_size: 1
+eval_config: null
+eval_type: llm_ckpt
+evalscope_version: 1.11.1
+evaluation_identity:
+  benchmarks:
+    xiaopeng_rules:
+      cache_source: null
+      evaluation_version: v1.0
+      fingerprint: sha256:1068330d68696b8a3749edc5ca7435280420bc45fe4da259cf9c0391c9ca7ad7
+  schema_version: 1
+generation_config:
+  batch_size: 1
+  do_sample: false
+  max_tokens: 512
+  temperature: 0.0
+  top_p: 1.0
+ignore_errors: false
+judge:
+  aggregation: mean
+  contract:
+    prompt_template: null
+    score_mapping: null
+    score_type: pattern
+    system_prompt: null
+  min_valid_judges: 1
+  models: []
+  position_swap: auto
+  repeats: 1
+  strategy: auto
+limit: null
+model: HFModelAPI
+model_args:
+  precision: torch.float16
+  revision: master
+model_id: xiaopeng_sft
+model_task: text_generation
+no_timestamp: true
+repeats: 1
+rerun_review: false
+resolved_benchmarks:
+  xiaopeng_rules:
+    aggregation: mean
+    dataset_hub: modelscope
+    dataset_id: C:\python file\kb_0515\customer_service_agent\data\processed\evalscope_arena_local.jsonl
+    dataset_revision: null
+    default_subset: default
+    eval_split: test
+    extra_params: {}
+    few_shot_num: 0
+    few_shot_prompt_template: null
+    few_shot_random: false
+    filters: null
+    max_image_bytes: null
+    metric_list:
+    - business_rules
+    name: xiaopeng_rules
+    primary_metric: null
+    prompt_template: ''
+    query_template: null
+    sandbox_config: {}
+    shuffle: false
+    shuffle_choices: false
+    subset_list:
+    - default
+    system_prompt: null
+    train_split: null
+sandbox:
+  default_config: {}
+  enabled: false
+  engine: docker
+  manager_config: {}
+  pool_size: null
+sandbox_manager_config: {}
+sandbox_type: docker
+seed: 42
+stream: null
+timeout: null
+use_cache: null
+use_sandbox: false
+work_dir: C:\python file\kb_0515\customer_service_agent\data\processed\evalscope_arena_local\sft
