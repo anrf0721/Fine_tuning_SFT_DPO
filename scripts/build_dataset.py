@@ -1,37 +1,117 @@
-"""构造 SFT 训练/验证数据（小鹏官方客服「小P」）。
+"""
 
-原理：
-1. 读 data/v2/seeds 的 train / validation 种子。
-2. 三语气扩写用户问；金标写入 required_facts / 带问号追问 / required_actions。
-3. 人设固定：小P / 鹏友 / 温馨提示 + 分点。
-4. while + 内容哈希去重，精确 9000 / 1000 条。
+```
+                SFT 数据集构建流程与验收标准实现解析
 
-用法：
-    python scripts/build_dataset.py
-    python scripts/build_dataset.py smoke
+```
+
+================================================================================
+
+一、 SFT 数据集构建核心逻辑与流程
+
+1. 种子读取与加载：
+* 通过 load_seeds() 遍历 data/v2/seeds/ 下的 train / validation 目录，解析并载入业务种子（JSONL 格式）。
+
+
+2. 多样性槽位与实体注入：
+* 基于 slots()、SLOT_POOLS、EXTRAS、FLAVORS 等实体池，通过模运算（modulo）为每个样本生成车型、城市、渠道、时段、特色功能与门店名称。
+
+
+3. 对话数据生成：
+* 用户侧：user_msg() 结合 seed 场景（scenario/user_goal）与 3 类语气（精准陈述、急躁催促、口语残缺）合成多样化提问。
+* 客服侧：rule_text() 结构化解析业务规则；asst_reply() 或 build_turns() 构造标准回复或 Function Calling 工具调用轮次。
+
+
+4. 唯一性哈希去重与定额扩展：
+* expand() 配合 hsh() 计算对话与工具的 SHA-256 哈希值，借助集合去重，循环生成至目标数量（训练集 9000 条 / 验证集 1000 条）。
+
+
+5. 格式序列化与训练框架注册：
+* write_jl() 导出标准 JSONL；reg_ds() 与 _merge_dataset_info() 将 ShareGPT 格式映射注册至 dataset_info.json。
+
+
+
+# ================================================================================
+二、 各验收标准对应的实现函数与技术方案
+
+1. 验收标准：数据可以被后续 SFT 训练程序正常读取
+* 实现函数：reg_ds()、_merge_dataset_info()、write_jl()
+* 具体实现机制：
+* write_jl() 负责将记录按标准 JSON Lines (UTF-8) 写入目标文件。
+* reg_ds() 向 dataset_info.json 注入 "car_sft_demo" 等配置，明确指定 "formatting": "sharegpt"。
+* 精确映射字段别名与角色标签（role_tag="from", content_tag="value", human, gpt, function_call, observation），确保 LLaMA-Factory 等训练框架直接识别并解析。
+
+2. 验收标准：数据格式正确，不存在明显字段缺失或 JSON 格式错误
+* 实现函数：make_rec()、build_plain()、build_turns()、write_jl()
+* 具体实现机制：
+* make_rec() 显式构建包含 seed_id、conversations、messages、tools 等必要字段的字典结构，避免字段缺失。
+* 工具调用样本中，build_turns() 将 tool_name 与 fill_tool_args 序列化为规范的 function_call JSON 字符串。
+* write_jl() 统一通过 json.dumps(..., ensure_ascii=False) 输出，杜绝语法截断或格式损坏。
+
+3. 验收标准：用户问题与对应业务场景基本一致
+* 实现函数：user_msg()、slots()、make_rec()
+* 具体实现机制：
+* user_msg() 强绑定种子的 scenario / user_goal 作为问题核心诉求。
+* 结合 slots() 动态填充符合小鹏汽车实际业务的实体（如小鹏G6、XNGP、官方授权服务中心等）。
+* 分配 TONES（精准、急躁、口语）与 EXTRAS（车主身份、质保状态等补充信息），使生成问题紧扣业务目标且具备真实交互特征。
+
+4. 验收标准：客服回答能够覆盖种子数据要求的主要业务规则
+* 实现函数：rule_text()、asst_reply()、build_turns()
+* 具体实现机制：
+* rule_text() 精确解析并拼装种子中的三维规则：
+(1) required_facts -> 格式化为 "1. [事实项]；"
+(2) required_questions -> 自动规范补全问号并格式化为 "请补充：[追问项]？"
+(3) required_actions -> 格式化为 "处理指引：[指引项]；"
+* asst_reply() 与 build_turns() 将规则文本直接嵌入模型回复模板，确保微调金标对关键业务规则达到 100% 子串覆盖。
+
+5. 验收标准：不出现明显违反 prohibited_actions 的回答
+* 实现函数：asst_reply()、build_turns()、rule_text()
+* 具体实现机制：
+* 采用“确定性规则模板组装”机制，不使用自由发散式的大模型生成，从源头杜绝越权承诺或违规操作（如私自承诺赔付、虚假宣传）。
+* 回复末尾固定注入官方免责与渠道引导（FLAVORS），并在 build_turns() 中明确标注文档回包属于“本地演示回包，不是真实系统结果”，严格遵守风控约束。
+
+6. 验收标准：随机抽取部分数据进行人工检查，不存在大量重复、语义错误或明显低质量样本
+* 实现函数：expand()、hsh()、slots()
+* 具体实现机制：
+* hsh() 对样本的 conversations 与 tools 字段执行 SHA-256 哈希计算。
+* expand() 维护 seen 集合，若哈希冲突则直接跳过，杜绝完全重复样本。
+* 借助笛卡尔积级实体组合（6种车型 × 10个城市 × 8个时段 × 5类渠道 × 6类特性 × 3种语气 × 8类补充说明 × 8类提示语），在保证 9000 条扩充规模的同时，确保语义通顺且具备充分多样性。
+
+
+# ================================================================================
+三、 最终返回的输出
+
+* data/processed/sft_train.jsonl：9000 条 ShareGPT 训练样本（conversations + tools + messages）。
+* data/processed/sft_validation.jsonl：1000 条验证样本，字段同训练集。
+* data/dataset_info.json 与 LLaMA-Factory/data/dataset_info.json：注册 car_sft_demo / car_dpo_*，供后续训练读取。
+* main() 返回退出码 0，并在 stdout 打印 train/val 条数与注册路径。
 """
 
 import argparse
 import hashlib
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = Path(__file__).resolve().parent
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+
+import tool_runtime  # noqa: E402
+
 TRAIN_DIR = ROOT / "data/v2/seeds/train"
 VALIDATION_DIR = ROOT / "data/v2/seeds/validation"
 TRAIN_OUT = ROOT / "data/processed/sft_train.jsonl"
 VAL_OUT = ROOT / "data/processed/sft_validation.jsonl"
-DS_INFO = ROOT / "LLaMA-Factory/data/dataset_info.json"
+DS_INFO = ROOT / "data/dataset_info.json"
+LF_DS_INFO = ROOT / "LLaMA-Factory/data/dataset_info.json"
 
 TRAIN_N = 9000
 VAL_N = 1000
 
-SYS_PROMPT = (
-    "你是由小鹏汽车打造的官方AI智能客服顾问「小P」。"
-    "请以亲和、专业、严谨且富有科技感的语气为鹏友解答疑问，"
-    "遵循分点解答并附带小P温馨提示。"
-)
+SYS_PROMPT = tool_runtime.SYS_PROMPT
 
 SLOT_POOLS: dict[str, list[str]] = {
     "vehicle": ["小鹏G6", "小鹏G9", "小鹏X9", "小鹏P7i", "小鹏MONA M03", "小鹏P5"],
@@ -71,8 +151,9 @@ def slots(idx: int) -> dict[str, str]:
     return s
 
 
-def hsh(msgs: list[dict[str, Any]]) -> str:
-    return hashlib.sha256(json.dumps(msgs, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+def hsh(rec: dict[str, Any]) -> str:
+    payload = {"conversations": rec.get("conversations"), "tools": rec.get("tools")}
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def user_msg(sc: str, tone: str, s: dict[str, str], i: int) -> str:
@@ -110,56 +191,59 @@ def asst_reply(seed: dict[str, Any], s: dict[str, str], goal: str, i: int) -> st
     )
 
 
-def tool_args(name: str, s: dict[str, str], i: int) -> dict[str, Any]:
-    a: dict[str, Any] = {"vehicle_id": f"VIN_{s['vehicle'].replace(' ','')}_{i:04d}", "city": s["city"]}
-    if any(k in name for k in ("booking", "service", "repair", "insurance", "rescue")):
-        a.update({"store_id": f"STORE_{s['city']}_{i:04d}", "preferred_date": DATES[i % len(DATES)]})
-    if "policy" in name or "warranty" in name:
-        a["vehicle_model"] = s["vehicle"]
-    if "feature" in name or "vehicle" in name:
-        a["feature_name"] = s["tech_feature"]
-    return a
-
-
 def build_turns(seed: dict[str, Any], tone: str, s: dict[str, str], i: int) -> list[dict[str, Any]]:
+    """ShareGPT 工具轮：human -> function_call -> observation -> gpt。"""
     tname = seed.get("tool_name") or "service_booking"
-    args = tool_args(tname, s, i)
-    cid = f"call_{seed.get('seed_id','s')}_{tone}_{i}"
+    args = tool_runtime.fill_tool_args(tname, s, i, seed)
     sc = seed.get("scenario") or seed.get("user_goal") or "需要办理小鹏汽车相关服务"
     gl = seed.get("user_goal") or sc
     um = user_msg(sc, tone, s, i)
-    am1 = asst_reply(seed, s, gl, i)
-    tc = {"role": "assistant", "content": "", "tool_calls": [{"id": cid, "type": "function", "function": {"name": tname, "arguments": json.dumps(args, ensure_ascii=False, separators=(",", ":"))}}]}
-    obs = {"role": "tool", "tool_call_id": cid, "name": tname, "content": json.dumps({"status": "demo_fixture", "vehicle": s["vehicle"], "city": s["city"]}, ensure_ascii=False, separators=(",", ":"))}
+    call_value = json.dumps({"name": tname, "arguments": args}, ensure_ascii=False)
+    obs_value = json.dumps(tool_runtime.demo_tool_result(tname, args, s), ensure_ascii=False)
     am2 = (
-        f"鹏友您好，我是小P。已通过演示工具完成一次查询请求。当前返回的是本地演示回包，不是{s['store_name']}的真实系统结果。"
+        f"鹏友您好，我是小P。已通过演示工具 {tname} 完成一次查询请求。"
+        f"当前返回的是本地演示回包，不是{s['store_name']}的真实系统结果。"
         f"{rule_text(seed)}"
         f"小P温馨提示：请通过{s['channel']}在{s['appointment']}继续跟进。{FLAVORS[i % len(FLAVORS)]}"
     )
-    return [{"role": "user", "content": um}, {"role": "assistant", "content": am1}, tc, obs, {"role": "assistant", "content": am2}]
+    return [
+        {"from": "human", "value": um},
+        {"from": "function_call", "value": call_value},
+        {"from": "observation", "value": obs_value},
+        {"from": "gpt", "value": am2},
+    ]
 
 
 def build_plain(seed: dict[str, Any], tone: str, s: dict[str, str], i: int) -> list[dict[str, Any]]:
     sc = seed.get("scenario") or seed.get("user_goal") or "需要办理小鹏汽车相关服务"
     gl = seed.get("user_goal") or sc
-    return [{"role": "user", "content": user_msg(sc, tone, s, i)}, {"role": "assistant", "content": asst_reply(seed, s, gl, i)}]
+    return [
+        {"from": "human", "value": user_msg(sc, tone, s, i)},
+        {"from": "gpt", "value": asst_reply(seed, s, gl, i)},
+    ]
 
 
 def build_msgs(seed: dict[str, Any], tone: str, s: dict[str, str], i: int) -> list[dict[str, Any]]:
-    if seed.get("tool_required") is True:
+    if seed.get("tool_required") is True and seed.get("tool_name"):
         return build_turns(seed, tone, s, i)
     return build_plain(seed, tone, s, i)
 
 
-def with_sys(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [{"role": "system", "content": SYS_PROMPT}] + [m for m in msgs if m.get("role") != "system"]
+def openai_messages(seed: dict[str, Any], tone: str, s: dict[str, str], i: int) -> list[dict[str, Any]]:
+    """评测脚本用的 OpenAI role/content 视图（system+user，必要时带 tools 说明）。"""
+    sc = seed.get("scenario") or seed.get("user_goal") or "需要办理小鹏汽车相关服务"
+    um = user_msg(sc, tone, s, i)
+    msgs = [{"role": "system", "content": SYS_PROMPT}, {"role": "user", "content": um}]
+    if seed.get("tool_required") is True:
+        msgs = tool_runtime.attach_tools_to_system(msgs, seed.get("tool_name"))
+    return msgs
 
 
 def make_rec(seed: dict[str, Any], tone: str, s: dict[str, str], i: int) -> dict[str, Any]:
     sid = seed.get("seed_id", f"seed_{i}")
     out_id = f"{sid}_var_{i}"
-    msgs = with_sys(build_msgs(seed, tone, s, i))
-    return {
+    conv = [{"from": "system", "value": SYS_PROMPT}] + build_msgs(seed, tone, s, i)
+    rec: dict[str, Any] = {
         "seed_id": out_id,
         "source_seed_id": sid,
         "category_id": seed.get("category_id"),
@@ -167,8 +251,15 @@ def make_rec(seed: dict[str, Any], tone: str, s: dict[str, str], i: int) -> dict
         "subcategory": seed.get("subcategory"),
         "tone": TONE_LABEL.get(tone, tone),
         "variation_index": i,
-        "messages": msgs,
+        "conversations": conv,
+        "messages": openai_messages(seed, tone, s, i),
+        "tool_required": seed.get("tool_required") is True,
+        "tool_name": seed.get("tool_name"),
+        "tools": "[]",
     }
+    if rec["tool_required"] and rec["tool_name"]:
+        rec["tools"] = tool_runtime.tools_json([rec["tool_name"]])
+    return rec
 
 
 def load_seeds(d: Path) -> list[dict[str, Any]]:
@@ -203,7 +294,7 @@ def expand(seeds: list[dict[str, Any]], target: int, label: str) -> list[dict[st
         tn = TONES[(i // len(seeds)) % len(TONES)]
         sl = slots(i)
         r = make_rec(sd, tn, sl, i)
-        hh = hsh(r["messages"])
+        hh = hsh(r)
         if hh not in seen:
             seen.add(hh)
             recs.append(r)
@@ -218,22 +309,57 @@ def write_jl(p: Path, recs: list[dict[str, Any]]) -> None:
     p.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in recs), encoding="utf-8")
 
 
-def reg_ds() -> str:
-    DS_INFO.parent.mkdir(parents=True, exist_ok=True)
+def _merge_dataset_info(path: Path, extra: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        reg = json.loads(DS_INFO.read_text(encoding="utf-8"))
+        reg = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         reg = {}
     if not isinstance(reg, dict):
         reg = {}
-    reg["car_sft_demo"] = {"file_name": "data/processed/sft_train.jsonl", "formatting": "sharegpt", "columns": {"messages": "messages"}}
-    DS_INFO.write_text(json.dumps(reg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return f"已注册 {DS_INFO}"
+    reg.update(extra)
+    path.write_text(json.dumps(reg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def reg_ds() -> str:
+    car_sft = {
+        "file_name": "processed/sft_train.jsonl",
+        "formatting": "sharegpt",
+        "columns": {"messages": "conversations", "tools": "tools"},
+        "tags": {
+            "role_tag": "from",
+            "content_tag": "value",
+            "user_tag": "human",
+            "assistant_tag": "gpt",
+            "system_tag": "system",
+            "function_tag": "function_call",
+            "observation_tag": "observation",
+        },
+    }
+    car_dpo = {
+        "formatting": "sharegpt",
+        "ranking": True,
+        "columns": {"messages": "conversations", "chosen": "chosen", "rejected": "rejected", "tools": "tools"},
+    }
+    extra = {
+        "car_sft_demo": car_sft,
+        "car_dpo_train": {**car_dpo, "file_name": "processed/dpo_train.jsonl"},
+        "car_dpo_validation": {**car_dpo, "file_name": "processed/dpo_validation.jsonl"},
+    }
+    _merge_dataset_info(DS_INFO, extra)
+    lf = {
+        "car_sft_demo": {**car_sft, "file_name": "../data/processed/sft_train.jsonl"},
+        "car_dpo_train": {**car_dpo, "file_name": "../data/processed/dpo_train.jsonl"},
+        "car_dpo_validation": {**car_dpo, "file_name": "../data/processed/dpo_validation.jsonl"},
+    }
+    if LF_DS_INFO.parent.exists():
+        _merge_dataset_info(LF_DS_INFO, lf)
+    return f"registered {DS_INFO}"
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=("smoke", "full"), default="full", nargs="?")
+    ap.add_argument("mode", choices=("smoke", "full"), default="full", nargs="?")
     a = ap.parse_args()
 
     if a.mode == "smoke":

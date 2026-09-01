@@ -6,7 +6,7 @@ adapter_name_or_path: finetuned/sft_local_3060
 dataset: car_dpo_train
 eval_dataset: car_dpo_validation
 dataset_dir: data
-template: qwen
+template: qwen3_nothink
 cutoff_len: 1024
 
 finetuning_type: lora

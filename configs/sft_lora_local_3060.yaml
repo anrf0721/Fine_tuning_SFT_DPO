@@ -3,8 +3,9 @@ do_train: true
 
 model_name_or_path: E:/尚硅谷/software/model_qwen3_06B
 dataset: car_sft_demo
-template: qwen
-cutoff_len: 1024
+dataset_dir: data
+template: qwen3_nothink
+cutoff_len: 1536
 
 finetuning_type: lora
 quantization_bit: 4

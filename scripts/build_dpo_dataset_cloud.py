@@ -1,13 +1,37 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""云端版 DPO 偏好数据构造（AutoDL 双卡 / 支持 HF 原生双卡与 vLLM 双后端）。
+"""
+```
+                里程碑四 云端 DPO 偏好数据构造与验收标准实现解析
 
-原理（对齐尚硅谷智能汽车客服助手 5.4）：
-1. 问题来源：mixed 优先吃 SFT Bad Case，再用 sft_train 的用户问题补齐。
-2. 采样：同一问题用云端 SFT 模型一次并发生成 n 条回答（HF num_return_sequences 或 vLLM SamplingParams）。
-3. 打分：8 维规则（facts / 追问 / 指引 / 违禁 / 人设 / 分点 / 完整度 / 工具）。
-4. 选对：最高分为 chosen，分差 >= min_score_gap 的低分为 rejected。
-5. 切分：按问题维度切 0.1 验证集，同一问题不跨集合。
+```
+
+================================================================================
+
+一、 云端 DPO 数据构造核心逻辑与流程
+
+1. 问题来源：load_questions() mixed 优先 Bad Case，train 补齐。
+2. 采样：HF num_return_sequences 或 vLLM n 条并发；render_chat() 注入工具。
+3. 选对：score_response() 8 维打分；build_preference_pairs() 取分差足够的 chosen/rejected。
+4. 切分写盘：split_by_question() + write_dpo_jsonl()（含 tools）。
+
+
+# ================================================================================
+二、 各验收标准对应的实现函数与技术方案
+
+1. 能被 DPOTrainer 加载：write_dpo_jsonl() ShareGPT pairwise
+2. 同一用户问题：build_preference_pairs() 共用 question
+3. chosen 明显更好：min_score_gap 过滤
+4. 不只因更长取胜：score_response() 不按长度加分
+5. 含 Bad Case：load_questions() source=mixed/bad
+6. 可抽查：dpo_samples.jsonl 保留采样原文
+
+
+# ================================================================================
+三、 最终返回的输出
+
+* data/processed/dpo_train.jsonl、dpo_validation.jsonl、dpo_samples.jsonl
+* main() 返回 0。
 """
 
 import os
@@ -26,6 +50,10 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = Path(__file__).resolve().parent
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+import tool_runtime  # noqa: E402
 BASE_MODEL_PATH = "/root/autodl-tmp/Qwen2.5-7B-Instruct"
 LORA_PATH = ROOT / "finetuned/sft_cloud_zero2"
 SEED_DIR = ROOT / "data/v2/seeds"
@@ -93,11 +121,10 @@ def score_response(rules, text):
         reasons.append("fmt")
     if len(text.strip()) < 30:
         reasons.append("short")
-    calls = TOOL_CALL_RE.findall(text)
     if rules["tool_required"]:
-        if not calls or (rules["tool_name"] and rules["tool_name"] not in calls[0]):
+        if not tool_runtime.has_expected_tool_call(text, rules.get("tool_name")):
             reasons.append("tool")
-    elif calls:
+    elif tool_runtime.parse_tool_calls(text):
         reasons.append("extra_tool")
     return 8 - len(reasons), reasons
 
@@ -174,11 +201,16 @@ def write_dpo_jsonl(path, pairs):
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as f:
         for pair in pairs:
+            tools = "[]"
+            rules = pair.get("rules") or {}
+            if rules.get("tool_required") and rules.get("tool_name"):
+                tools = tool_runtime.tools_json([rules["tool_name"]])
             f.write(json.dumps({
                 "conversations": [
                     {"from": "system", "value": SYS_PROMPT},
                     {"from": "human", "value": pair["question"]},
                 ],
+                "tools": tools,
                 "chosen": {"from": "gpt", "value": pair["chosen"]},
                 "rejected": {"from": "gpt", "value": pair["rejected"]},
                 "seed_id": pair["rules"].get("seed_id"),
@@ -235,7 +267,7 @@ def main():
 
         def generate_fn(question, seed_val):
             messages = [{"role": "system", "content": SYS_PROMPT}, {"role": "user", "content": question["question"]}]
-            prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+            prompt = tool_runtime.render_chat(tokenizer, messages, tool_name=(question.get("rules") or {}).get("tool_name") if (question.get("rules") or {}).get("tool_required") else None)
             inputs = tokenizer(prompt, return_tensors="pt").to(model.device)
             torch.manual_seed(seed_val)
             with torch.no_grad():
@@ -267,7 +299,7 @@ def main():
 
         def generate_fn(question, seed_val):
             messages = [{"role": "system", "content": SYS_PROMPT}, {"role": "user", "content": question["question"]}]
-            prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+            prompt = tool_runtime.render_chat(tokenizer, messages, tool_name=(question.get("rules") or {}).get("tool_name") if (question.get("rules") or {}).get("tool_required") else None)
             sampling = SamplingParams(
                 n=args.samples_per_prompt, temperature=args.temperature,
                 top_p=args.top_p, max_tokens=args.max_new_tokens, seed=seed_val,

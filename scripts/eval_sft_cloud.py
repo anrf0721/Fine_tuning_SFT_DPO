@@ -1,16 +1,42 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""云端版 SFT 评估（EvalScope + HF 双卡，可选 vLLM）。
+"""
+```
+                里程碑三 云端 SFT 评估流程与验收标准实现解析
 
-原理：
-1. 读取 sft_validation，挂上种子 7 维规则。
-2. 默认 transformers device_map=auto，兼容 AutoDL CUDA 12.4 / PyTorch 2.5.1。
-3. 驱动足够新时可用 --backend vllm（TP=2）。
-4. 输出合格率、坏例、evalscope HTML。
+```
 
-用法：
-    CUDA_VISIBLE_DEVICES=0,1 python scripts/eval_sft_cloud.py --backend hf --limit 5
-    CUDA_VISIBLE_DEVICES=0,1 python scripts/eval_sft_cloud.py --backend hf
+================================================================================
+
+一、 云端 SFT 评估核心逻辑与流程
+
+1. 双卡环境：启动前固定 CUDA_VISIBLE_DEVICES 与 VLLM_USE_V1=0。
+2. 数据：load_seed_map() + build_eval_records() 使用 sft_validation，tool_required 时注入 <tools>。
+3. 推理后端：HFModelAPI（device_map=auto 双卡）或 VLLMModelAPI（可选 --backend vllm）。
+4. 打分与落盘：score_rules() 7 维规则；write_report() 写合格率与坏例。
+
+
+# ================================================================================
+二、 各验收标准对应的实现函数与技术方案
+
+1. 验收标准：统一流程批量测试
+* 实现函数：main()、run_task()、XiaopengQAAdapter
+
+2. 验收标准：不用 SFT 训练集
+* 实现位置：DATA_PATH=sft_validation.jsonl，SEED_DIR=seeds/validation
+
+3. 验收标准：可解释结果 + 问题总结 + Bad Case
+* 实现函数：score_rules()、write_report()
+* 具体实现机制：sft_eval_report.json 与 sft_bad_cases.jsonl。
+
+
+# ================================================================================
+三、 最终返回的输出
+
+* data/processed/sft_eval_report.json
+* data/processed/sft_bad_cases.jsonl
+* data/processed/evalscope_output/（含 HTML）
+* main() 返回 0。
 """
 
 from __future__ import annotations
@@ -27,6 +53,7 @@ os.environ["VLLM_USE_V1"] = "0"
 import argparse
 import json
 from pathlib import Path
+import sys
 from typing import Any, Dict, List
 
 from evalscope.api.benchmark import BenchmarkMeta
@@ -41,6 +68,10 @@ from evalscope.constants import Tags
 from evalscope.run import run_task
 
 ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = Path(__file__).resolve().parent
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+import tool_runtime  # noqa: E402
 BASE_MODEL_PATH = "/root/autodl-tmp/Qwen2.5-7B-Instruct"
 ADAPTER_PATH = ROOT / "finetuned/sft_cloud_zero2"
 DATA_PATH = ROOT / "data/processed/sft_validation.jsonl"
@@ -86,6 +117,9 @@ def score_rules(rules: Dict[str, Any], response: str) -> tuple[int, List[str]]:
 
     if len(response.strip()) < 30:
         reasons.append("回答过短不完整")
+
+    if rules.get("tool_required") and not tool_runtime.has_expected_tool_call(response, rules.get("tool_name")):
+        reasons.append("缺少工具调用")
 
     return 7 - len(reasons), reasons
 
@@ -136,7 +170,7 @@ class HFModelAPI(ModelAPI):
                  config: GenerateConfig | None = None) -> ModelOutput:
         import torch
         messages = [{"role": m.role, "content": m.content} for m in input]
-        prompt = self.tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        prompt = tool_runtime.render_chat(self.tokenizer, messages)
         inputs = self.tokenizer(prompt, return_tensors="pt").to(self.model.device)
         cfg = (config or self.config).model_dump(exclude_none=True)
         gen_kwargs = {
@@ -193,7 +227,7 @@ class VLLMModelAPI(ModelAPI):
                  config: GenerateConfig | None = None) -> ModelOutput:
         from vllm import SamplingParams
         messages = [{"role": m.role, "content": m.content} for m in input]
-        prompt = self._tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        prompt = tool_runtime.render_chat(self._tokenizer, messages)
         cfg = (config or self.config).model_dump(exclude_none=True)
         sampling = SamplingParams(
             temperature=cfg.get("temperature", 0.7),
@@ -303,7 +337,11 @@ def build_eval_records(records: List[Dict], seed_map: Dict) -> List[Dict]:
             "required_questions": seed.get("required_questions") or [],
             "required_actions": seed.get("required_actions") or [],
             "prohibited_actions": seed.get("prohibited_actions") or [],
+            "tool_required": seed.get("tool_required") is True,
+            "tool_name": seed.get("tool_name"),
         }
+        if rules["tool_required"]:
+            chat = tool_runtime.attach_tools_to_system(chat, rules["tool_name"])
         out.append({"messages": chat, "rules": rules})
     if skipped:
         print(f"[警告] {skipped} 条找不到原始种子，已跳过", file=sys.stderr)

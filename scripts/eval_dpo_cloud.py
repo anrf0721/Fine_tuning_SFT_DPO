@@ -1,15 +1,36 @@
-"""云端版里程碑六：evalscope 竞技场（SFT vs DPO）。
+"""
+```
+                里程碑六 云端竞技场评估流程与验收标准实现解析
 
-原理（对齐尚硅谷 5.6 + evalscope arena）：
-1. 测试集只用 data/v2/seeds/final_test。
-2. evalscope 分别对 SFT / DPO 做 7 维规则评测（同一生成参数）。
-3. 按样本两两对战：分高者胜，相等为平，汇总 Win Rate。
-4. 产出 evalscope 官方 HTML，以及竞技场可视化报告。
-5. 默认 --backend hf，兼容 AutoDL CUDA 12.4。
+```
 
-用法：
-    CUDA_VISIBLE_DEVICES=0,1 python scripts/eval_dpo_cloud.py --backend hf --limit 5
-    CUDA_VISIBLE_DEVICES=0,1 python scripts/eval_dpo_cloud.py --backend hf
+================================================================================
+
+一、 云端终评核心逻辑与流程
+
+1. 测试集：build_eval_records() 只用 seeds/final_test。
+2. 后端：make_api() 在 HF 双卡与 vLLM 间切换，默认 hf 兼容 CUDA 12.4。
+3. 对战：run_one() 先后评 SFT/DPO；battle() / summarize() 汇总 Win Rate。
+4. 可视化：write_arena_html()、merge_reports()。
+
+
+# ================================================================================
+二、 各验收标准对应的实现函数与技术方案
+
+1. 同一套 final_test：build_eval_records() + 两次 run_one()
+2. final_test 隔离：SEED_DIR=seeds/final_test
+3. 量化对比：summarize() -> dpo_vs_sft_cloud.json
+4. Good/Bad Case：write_jsonl() 写 dpo_good_cases_cloud.jsonl / dpo_bad_cases_cloud.jsonl
+5. 核心问题：arena_report.html 展示胜率、改善/持平/回退案例
+
+
+# ================================================================================
+三、 最终返回的输出
+
+* data/processed/evalscope_arena_cloud/arena_report.html
+* data/processed/dpo_vs_sft_cloud.json
+* dpo_good_cases_cloud.jsonl、dpo_bad_cases_cloud.jsonl、dpo_vs_sft_cloud_details.jsonl
+* main() 返回 0。
 """
 
 from __future__ import annotations
@@ -26,6 +47,7 @@ import gc
 import json
 import shutil
 from pathlib import Path
+import sys
 from typing import Any, Dict, List
 
 from evalscope.api.benchmark import BenchmarkMeta
@@ -41,6 +63,10 @@ from evalscope.run import run_task
 from evalscope.report.renderer import gen_html_report_file
 
 ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = Path(__file__).resolve().parent
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+import tool_runtime  # noqa: E402
 BASE_MODEL_PATH = "/root/autodl-tmp/Qwen2.5-7B-Instruct"
 SFT_ADAPTER = ROOT / "finetuned/sft_cloud_zero2"
 DPO_ADAPTER = ROOT / "finetuned/dpo_cloud_zero2"
@@ -155,7 +181,7 @@ class HFModelAPI(ModelAPI):
                  config: GenerateConfig | None = None) -> ModelOutput:
         import torch
         messages = [{"role": m.role, "content": m.content} for m in input]
-        prompt = self.tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        prompt = tool_runtime.render_chat(self.tokenizer, messages)
         inputs = self.tokenizer(prompt, return_tensors="pt").to(self.model.device)
         cfg = (config or self.config).model_dump(exclude_none=True)
         gen_kwargs = {
@@ -206,7 +232,7 @@ class VLLMModelAPI(ModelAPI):
                  config: GenerateConfig | None = None) -> ModelOutput:
         from vllm import SamplingParams
         messages = [{"role": m.role, "content": m.content} for m in input]
-        prompt = self._tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        prompt = tool_runtime.render_chat(self._tokenizer, messages)
         cfg = (config or self.config).model_dump(exclude_none=True)
         sampling = SamplingParams(temperature=0.0, max_tokens=cfg.get("max_tokens", 512))
         outputs = self._llm.generate(prompt, sampling, lora_request=self._lora)

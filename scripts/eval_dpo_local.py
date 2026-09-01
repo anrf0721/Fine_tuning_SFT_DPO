@@ -1,14 +1,53 @@
-"""本地版里程碑六：evalscope 竞技场（SFT vs DPO）。
+"""
+```
+                里程碑六 本地竞技场评估流程与验收标准实现解析
 
-原理（对齐尚硅谷 5.6 + evalscope arena）：
-1. 测试集只用 data/v2/seeds/final_test。
-2. evalscope 分别对 SFT / DPO 做 7 维规则评测（同一生成参数）。
-3. 按样本两两对战：分高者胜，相等为平，汇总 Win Rate。
-4. 产出 evalscope 官方 HTML，以及竞技场可视化报告。
+```
 
-用法：
-    python scripts/eval_dpo_local.py --limit 2
-    python scripts/eval_dpo_local.py
+================================================================================
+
+一、 本地终评核心逻辑与流程
+
+1. 测试集隔离：
+* build_eval_records() 只读 data/v2/seeds/final_test，禁止混入 train/validation。
+
+2. 同题同参生成：
+* run_one() 分别对 SFT Adapter 与 DPO Adapter 跑 evalscope；HFModelAPI.generate() 使用相同 GEN_KWARGS。
+* tool_required 时 attach_tools_to_system() 注入工具。
+
+3. 对战与汇总：
+* parse_reviews() 还原逐条得分；battle() 按同一问题比分；summarize() 算 Win Rate。
+* write_arena_html() / merge_reports() 产出可视化与官方 HTML。
+
+
+# ================================================================================
+二、 各验收标准对应的实现函数与技术方案
+
+1. 验收标准：SFT 和 DPO 使用同一套最终测试数据
+* 实现函数：build_eval_records()、run_one() 两次调用同一 EVAL_DATA
+
+2. 验收标准：final_test 未参与训练和调参
+* 实现位置：SEED_DIR=seeds/final_test，不读 sft_train / dpo_train
+
+3. 验收标准：得到 SFT 与 DPO 的量化对比
+* 实现函数：battle()、summarize()
+* 具体实现机制：Win Rate、合格率差、分场景胜率写入 dpo_vs_sft_local.json
+
+4. 验收标准：展示 DPO 优于 SFT 的案例与仍存 Bad Case
+* 实现函数：write_jsonl() 写出 dpo_good_cases_local.jsonl / dpo_bad_cases_local.jsonl / details.jsonl
+
+5. 验收标准：回答核心问题（DPO 是否在不破坏 SFT 能力下更贴业务）
+* 实现函数：summarize() + arena_report.html 中的胜率与案例分析
+
+
+# ================================================================================
+三、 最终返回的输出
+
+* data/processed/evalscope_arena_local/arena_report.html
+* data/processed/dpo_vs_sft_local.json
+* data/processed/dpo_good_cases_local.jsonl、dpo_bad_cases_local.jsonl、dpo_vs_sft_local_details.jsonl
+* evalscope 官方 HTML（merge_reports）
+* main() 返回 0。
 """
 
 from __future__ import annotations
@@ -37,6 +76,10 @@ from evalscope.run import run_task
 from evalscope.report.renderer import gen_html_report_file
 
 ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = Path(__file__).resolve().parent
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+import tool_runtime  # noqa: E402
 BASE_MODEL_PATH = "E:/尚硅谷/software/model_qwen3_06B"
 SFT_ADAPTER = ROOT / "finetuned/sft_local_3060"
 DPO_ADAPTER = ROOT / "finetuned/dpo_local_3060"
@@ -147,7 +190,7 @@ class HFModelAPI(ModelAPI):
     def generate(self, input, tools=None, tool_choice: str = "auto",
                  config: GenerateConfig | None = None) -> ModelOutput:
         messages = [{"role": m.role, "content": m.content} for m in input]
-        prompt = self.tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        prompt = tool_runtime.render_chat(self.tokenizer, messages)
         inputs = self.tokenizer(prompt, return_tensors="pt").to(self.model.device)
         cfg = (config or self.config).model_dump(exclude_none=True)
         gen_kwargs = dict(GEN_KWARGS)

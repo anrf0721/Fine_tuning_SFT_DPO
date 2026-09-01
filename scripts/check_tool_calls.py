@@ -1,20 +1,38 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""检查模型是否真正调用工具（Qwen3 <tool_call> 格式 + JSON Schema 参数校验）。
+"""
+```
+                工具调用专项检查（支撑 M2/M3：模型到底调没调工具）
 
-与普通评测（eval_sft_local.py）不同，本脚本会把对应工具 schema 通过
-chat template 提供给模型（<tools>...</tools> + <tool_call> 约定），
-然后解析模型输出里的 <tool_call> JSON 块，并对照 data/v2/tool_schemas.json
-校验调用名与参数，回答"模型到底调没调工具"。
+```
 
-用法（项目根目录，项目虚拟环境）：
-    python scripts/check_tool_calls.py --limit 3       # 抽 3 条工具类样本
-    python scripts/check_tool_calls.py --no-adapter    # 检查基座模型
-    python scripts/check_tool_calls.py --seed cat4_val_001  # 指定种子
+================================================================================
 
-输出：
-    data/processed/tool_call_check.jsonl  每条样本的检查明细
-    stdout 汇总：调用率 / 工具名准确率 / 参数合法率
+一、 工具调用检查核心逻辑与流程
+
+1. 样本挑选：pick_samples() 只取 tool_required=true 的验证集样本。
+2. Prompt 注入：render_chat(..., tool_name=期望工具) 写入 <tools> 与 <tool_call> 约定。
+3. 解析校验：tool_runtime.parse_tool_calls() 抽调用；validate_args() 对照 JSON Schema。
+4. 汇总：调用率 / 工具名准确率 / 参数合法率。
+
+
+# ================================================================================
+二、 各验收标准对应的实现函数与技术方案
+
+1. 验收标准（M2）：加载训练后模型能正常生成
+* 实现函数：main() 加载基座 + LoRA 并 generate
+
+2. 验收标准（M3 延伸）：需要工具的场景真正发出工具调用
+* 实现函数：pick_samples()、parse_tool_calls()、validate_args()
+* 具体实现机制：stdout 打印“真正发出工具调用 x/n”，明细写入 jsonl。
+
+
+# ================================================================================
+三、 最终返回的输出
+
+* data/processed/tool_call_check.jsonl：每条样本的期望工具、是否调用、参数是否合法、原文。
+* stdout 汇总调用率 / 名称准确率 / 参数合法率。
+* main() 无工具样本时返回 1，否则 0。
 """
 
 from __future__ import annotations
@@ -32,6 +50,10 @@ from peft import PeftModel
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = Path(__file__).resolve().parent
+if str(SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS))
+import tool_runtime  # noqa: E402
 BASE_MODEL_PATH = "E:/尚硅谷/software/model_qwen3_06B"
 LORA_PATH = ROOT / "finetuned/sft_local_3060"
 SCHEMA_PATH = ROOT / "data/v2/tool_schemas.json"
@@ -111,9 +133,14 @@ def pick_samples(records: List[Dict], seed_map: Dict, limit: int, seed_ids: List
             continue
         user_msg = ""
         for m in rec.get("messages") or []:
-            if m.get("role") == "user":
-                user_msg = m.get("content", "")
+            if m.get("role") in ("user", "human"):
+                user_msg = m.get("content") or m.get("value") or ""
                 break
+        if not user_msg:
+            for m in rec.get("conversations") or []:
+                if m.get("from") in ("human", "user"):
+                    user_msg = m.get("value") or m.get("content") or ""
+                    break
         picked.append({
             "seed_id": rec.get("seed_id"),
             "source_seed_id": seed["seed_id"],

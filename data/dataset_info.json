@@ -3,34 +3,39 @@
     "file_name": "processed/sft_train.jsonl",
     "formatting": "sharegpt",
     "columns": {
-      "messages": "messages"
+      "messages": "conversations",
+      "tools": "tools"
     },
     "tags": {
-      "role_tag": "role",
-      "content_tag": "content",
-      "user_tag": "user",
-      "assistant_tag": "assistant",
-      "system_tag": "system"
+      "role_tag": "from",
+      "content_tag": "value",
+      "user_tag": "human",
+      "assistant_tag": "gpt",
+      "system_tag": "system",
+      "function_tag": "function_call",
+      "observation_tag": "observation"
     }
   },
   "car_dpo_train": {
-    "file_name": "processed/dpo_train.jsonl",
     "formatting": "sharegpt",
     "ranking": true,
     "columns": {
       "messages": "conversations",
       "chosen": "chosen",
-      "rejected": "rejected"
-    }
+      "rejected": "rejected",
+      "tools": "tools"
+    },
+    "file_name": "processed/dpo_train.jsonl"
   },
   "car_dpo_validation": {
-    "file_name": "processed/dpo_validation.jsonl",
     "formatting": "sharegpt",
     "ranking": true,
     "columns": {
       "messages": "conversations",
       "chosen": "chosen",
-      "rejected": "rejected"
-    }
+      "rejected": "rejected",
+      "tools": "tools"
+    },
+    "file_name": "processed/dpo_validation.jsonl"
   }
 }
