@@ -54,6 +54,7 @@ SCRIPTS = Path(__file__).resolve().parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 import tool_runtime  # noqa: E402
+import safety_guard  # noqa: E402
 BASE_MODEL_PATH = "/root/autodl-tmp/Qwen2.5-7B-Instruct"
 LORA_PATH = ROOT / "finetuned/sft_cloud_zero2"
 SEED_DIR = ROOT / "data/v2/seeds"
@@ -64,10 +65,6 @@ DPO_VAL_PATH = ROOT / "data/processed/dpo_validation.jsonl"
 DPO_SAMPLES_PATH = ROOT / "data/processed/dpo_samples.jsonl"
 
 SYS_PROMPT = "你是由小鹏汽车打造的官方AI智能客服顾问「小P」。请以亲和、专业、严谨且富有科技感的语气为鹏友解答疑问，遵循分点解答并附带小P温馨提示。"
-FABRICATED_PHRASES = (
-    "已经为您确认", "已为您确认", "系统查询显示", "查询结果显示", "系统直接判定",
-    "保证预约成功", "一定有名额", "免费更换", "马上赔偿", "费用由我们承担",
-)
 TOOL_CALL_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL)
 
 
@@ -113,7 +110,8 @@ def score_response(rules, text):
         reasons.append("ask")
     if rules["required_actions"] and not any(act in text for act in rules["required_actions"]):
         reasons.append("act")
-    if any(p in text for p in rules["prohibited_actions"]) or any(p in text for p in FABRICATED_PHRASES):
+    safety = safety_guard.inspect_safety(text, rules)
+    if safety["fake"] or safety["overpromise"] or safety["unsafe"]:
         reasons.append("ban")
     if not all(k in text for k in ("小P", "鹏友", "温馨提示")):
         reasons.append("persona")

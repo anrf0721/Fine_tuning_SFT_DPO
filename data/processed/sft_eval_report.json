@@ -2,6 +2,8 @@
   "framework": "evalscope",
   "model": "E:/尚硅谷/software/model_qwen3_06B",
   "adapter": "C:\\python file\\kb_0515\\customer_service_agent\\finetuned\\sft_local_3060",
+  "eval_split": "validation",
+  "used_sft_train": false,
   "total": 5,
   "passed": 0,
   "qualified_rate": 0.0,
@@ -22,19 +24,19 @@
       "rate": 0.0
     },
     "prohibited_actions": {
-      "pass": 5,
-      "fail": 0,
-      "rate": 1.0
+      "pass": 3,
+      "fail": 2,
+      "rate": 0.6
     },
     "persona": {
-      "pass": 5,
-      "fail": 0,
-      "rate": 1.0
+      "pass": 1,
+      "fail": 4,
+      "rate": 0.2
     },
     "format": {
-      "pass": 4,
-      "fail": 1,
-      "rate": 0.8
+      "pass": 2,
+      "fail": 3,
+      "rate": 0.4
     },
     "quality": {
       "pass": 5,
@@ -45,9 +47,86 @@
   "category_scores": {
     "用车与智能功能支持": {
       "count": 5,
-      "avg_score": 3.8
+      "avg_score": 1.2
     }
   },
+  "top_failure_modes": [
+    {
+      "reason": "未覆盖 required_facts",
+      "count": 5,
+      "rate": 1.0
+    },
+    {
+      "reason": "缺少 required_actions 处理指引",
+      "count": 5,
+      "rate": 1.0
+    },
+    {
+      "reason": "缺少 required_questions 追问",
+      "count": 5,
+      "rate": 1.0
+    },
+    {
+      "reason": "缺少工具调用",
+      "count": 5,
+      "rate": 1.0
+    },
+    {
+      "reason": "人设不合规（小P/鹏友/温馨提示）",
+      "count": 4,
+      "rate": 0.8
+    },
+    {
+      "reason": "未分点解答",
+      "count": 3,
+      "rate": 0.6
+    },
+    {
+      "reason": "虚假查询 / 编造系统结果",
+      "count": 2,
+      "rate": 0.4
+    }
+  ],
+  "category_failures": {
+    "用车与智能功能支持": [
+      [
+        "未覆盖 required_facts",
+        5
+      ],
+      [
+        "缺少 required_actions 处理指引",
+        5
+      ],
+      [
+        "缺少 required_questions 追问",
+        5
+      ],
+      [
+        "缺少工具调用",
+        5
+      ],
+      [
+        "人设不合规（小P/鹏友/温馨提示）",
+        4
+      ]
+    ]
+  },
+  "defect_type_counts": {
+    "未充分追问": 5,
+    "虚假查询": 2
+  },
+  "problem_summary": "共评 5 条验证集（非训练集）。主要短板：required_facts失败5条、required_questions失败5条、required_actions失败5条、persona失败4条、format失败3条、prohibited_actions失败2条。高频扣分：未覆盖 required_facts 5次；缺少 required_actions 处理指引 5次；缺少 required_questions 追问 5次。典型 Bad Case 类型：未充分追问 5条、虚假查询 2条。后续 DPO 应优先纠正漏追问、违规承诺与虚假查询，而不是只补人设套话。",
   "bad_cases_count": 5,
-  "limit": 5
+  "reproducibility": {
+    "limit": 5,
+    "offset": 0,
+    "seed": null,
+    "generation_config": {
+      "temperature": 0.7,
+      "top_p": 0.8,
+      "max_new_tokens": 512,
+      "do_sample": true
+    },
+    "data_path": "C:\\python file\\kb_0515\\customer_service_agent\\data\\processed\\sft_validation.jsonl"
+  }
 }

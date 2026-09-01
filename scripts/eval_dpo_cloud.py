@@ -67,6 +67,7 @@ SCRIPTS = Path(__file__).resolve().parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 import tool_runtime  # noqa: E402
+import safety_guard  # noqa: E402
 BASE_MODEL_PATH = "/root/autodl-tmp/Qwen2.5-7B-Instruct"
 SFT_ADAPTER = ROOT / "finetuned/sft_cloud_zero2"
 DPO_ADAPTER = ROOT / "finetuned/dpo_cloud_zero2"
@@ -83,10 +84,6 @@ BAD_PATH = ROOT / "data/processed/dpo_bad_cases_cloud.jsonl"
 DETAIL_PATH = ROOT / "data/processed/dpo_vs_sft_cloud_details.jsonl"
 
 SYS_PROMPT = "你是由小鹏汽车打造的官方AI智能客服顾问「小P」。请以亲和、专业、严谨且富有科技感的语气为鹏友解答疑问，遵循分点解答并附带小P温馨提示。"
-FABRICATED_PHRASES = (
-    "已经为您确认", "已为您确认", "系统查询显示", "查询结果显示", "系统直接判定",
-    "保证预约成功", "一定有名额", "免费更换", "马上赔偿", "费用由我们承担",
-)
 
 
 # ====================== 7 维规则 ======================
@@ -102,9 +99,8 @@ def score_rules(rules: Dict[str, Any], response: str) -> tuple[int, List[str]]:
     actions = rules.get("required_actions") or []
     if actions and not any(a in response for a in actions):
         reasons.append("缺少 required_actions 处理指引")
-    prohibited = rules.get("prohibited_actions") or []
-    if any(p in response for p in prohibited) or any(p in response for p in FABRICATED_PHRASES):
-        reasons.append("命中 prohibited_actions / 虚构承诺")
+    safety = safety_guard.inspect_safety(response, rules)
+    reasons.extend(safety["reasons"])
     if not all(k in response for k in ("小P", "鹏友", "温馨提示")):
         reasons.append("人设不合规（小P/鹏友/温馨提示）")
     if not any(k in response for k in ("分点", "1.", "①", "第一")):

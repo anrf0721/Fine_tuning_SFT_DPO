@@ -163,7 +163,7 @@ def preference_score(rules, text):
     ask_frac = 1.0 if not questions else sum(sft_eval.asks_item(q, text) for q in questions) / len(questions)
     act_frac = 1.0 if not actions else sum(sft_eval.covers_item(a, text) for a in actions) / len(actions)
 
-    fake = sft_eval.hit_fake_query(text)
+    fake = sft_eval.hit_fake_query(text, rules)
     over = sft_eval.hit_overpromise(text) or sft_eval.hit_unsafe(text)
     flags = sft_eval.quality_flags(text)
     persona = all(k in text for k in ("小P", "鹏友", "温馨提示"))

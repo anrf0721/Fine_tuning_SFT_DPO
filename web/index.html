@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>小P 本地客服</title>
+<link rel="stylesheet" href="./style.css"/>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>小P · 本地 DPO 客服</h1>
+    <p class="sub">前端静态页 · 跨域请求 API · SSE 流式输出</p>
+    <label class="api">API
+      <input id="api" value="http://127.0.0.1:7860"/>
+    </label>
+  </header>
+  <div id="chat" class="chat"></div>
+  <div class="row">
+    <textarea id="box" placeholder="例如：我的小鹏G6在广州，尾门感应不开，帮我查功能并预约到店"></textarea>
+    <button id="send">发送</button>
+  </div>
+  <h2>工具调用</h2>
+  <pre id="trace">尚无调用</pre>
+</div>
+<script src="./app.js"></script>
+</body>
+</html>

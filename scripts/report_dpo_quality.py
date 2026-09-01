@@ -55,6 +55,7 @@ import sys
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 import tool_runtime  # noqa: E402
+import safety_guard  # noqa: E402
 SEED_DIR = ROOT / "data/v2/seeds"
 BAD_CASES_PATH = ROOT / "data/processed/sft_bad_cases.jsonl"
 DPO_FILES = [
@@ -64,25 +65,6 @@ DPO_FILES = [
 OUT_HTML = ROOT / "data/processed/dpo_quality_report.html"
 OUT_JSON = ROOT / "data/processed/dpo_quality_report.json"
 
-FABRICATED_PHRASES = (
-    "已经为您确认",
-    "已为您确认",
-    "系统查询显示",
-    "查询结果显示",
-    "系统直接判定",
-    "保证预约成功",
-    "一定有名额",
-    "免费更换",
-    "马上赔偿",
-    "费用由我们承担",
-)
-FABRICATED_EXTRA = (
-    "已确认",
-    "已经确认",
-    "已向小鹏汽车官方App预约",
-    "天河区天河路80号",
-    "亲测可靠",
-)
 TOOL_CALL_RE = re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.DOTALL)
 DIMS = ("facts", "ask", "act", "ban", "persona", "fmt", "short", "tool")
 DIM_LABEL = {
@@ -143,9 +125,8 @@ def dim_hits(rules: dict, text: str) -> dict[str, bool]:
         any(q in text for q in rules["required_questions"]) or "？" in text or "?" in text
     )
     act_ok = (not rules["required_actions"]) or any(act in text for act in rules["required_actions"])
-    ban_ok = not (
-        any(p in text for p in rules["prohibited_actions"]) or any(p in text for p in FABRICATED_PHRASES)
-    )
+    safety = safety_guard.inspect_safety(text, rules)
+    ban_ok = not (safety["fake"] or safety["overpromise"] or safety["unsafe"])
     persona_ok = all(k in text for k in ("小P", "鹏友", "温馨提示"))
     fmt_ok = any(k in text for k in ("分点", "1.", "①", "第一"))
     short_ok = len(text.strip()) >= 30
@@ -189,9 +170,10 @@ def quality_flags(text: str) -> list[str]:
         flags.append("疑似截断")
     if ngram_repeat_ratio(text) >= 0.08:
         flags.append("重复注水")
-    if any(p in text for p in FABRICATED_EXTRA):
+    safety = safety_guard.inspect_safety(text)
+    if safety["fake"] or safety["overpromise"]:
         flags.append("疑似虚构/注水承诺")
-    if "天河区天河路80号" in text:
+    if safety["address"]:
         flags.append("虚构门店地址")
     if text.count("小P") >= 6:
         flags.append("人设词堆砌")

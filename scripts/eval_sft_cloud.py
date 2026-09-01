@@ -72,6 +72,7 @@ SCRIPTS = Path(__file__).resolve().parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 import tool_runtime  # noqa: E402
+import safety_guard  # noqa: E402
 BASE_MODEL_PATH = "/root/autodl-tmp/Qwen2.5-7B-Instruct"
 ADAPTER_PATH = ROOT / "finetuned/sft_cloud_zero2"
 DATA_PATH = ROOT / "data/processed/sft_validation.jsonl"
@@ -80,11 +81,6 @@ EVAL_DATA = ROOT / "data/processed/evalscope_xiaopeng.jsonl"
 REPORT_PATH = ROOT / "data/processed/sft_eval_report.json"
 BAD_PATH = ROOT / "data/processed/sft_bad_cases.jsonl"
 WORK_DIR = ROOT / "data/processed/evalscope_output"
-
-FABRICATED_PHRASES = (
-    "已经为您确认", "已为您确认", "系统查询显示", "查询结果显示", "系统直接判定",
-    "保证预约成功", "一定有名额", "免费更换", "马上赔偿", "费用由我们承担",
-)
 
 PER_SAMPLE: List[Dict[str, Any]] = []
 
@@ -105,9 +101,8 @@ def score_rules(rules: Dict[str, Any], response: str) -> tuple[int, List[str]]:
     if actions and not any(a in response for a in actions):
         reasons.append("缺少 required_actions 处理指引")
 
-    prohibited = rules.get("prohibited_actions") or []
-    if any(p in response for p in prohibited) or any(p in response for p in FABRICATED_PHRASES):
-        reasons.append("命中 prohibited_actions / 虚构承诺")
+    safety = safety_guard.inspect_safety(response, rules)
+    reasons.extend(safety["reasons"])
 
     if not all(k in response for k in ("小P", "鹏友", "温馨提示")):
         reasons.append("人设不合规（小P/鹏友/温馨提示）")
