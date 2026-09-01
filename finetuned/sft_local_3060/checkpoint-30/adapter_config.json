@@ -30,12 +30,12 @@
   "revision": null,
   "target_modules": [
     "gate_proj",
-    "o_proj",
-    "q_proj",
     "k_proj",
-    "v_proj",
     "up_proj",
-    "down_proj"
+    "v_proj",
+    "down_proj",
+    "o_proj",
+    "q_proj"
   ],
   "target_parameters": null,
   "task_type": "CAUSAL_LM",

@@ -1,0 +1,39 @@
+stage: dpo
+do_train: true
+
+### 模型与数据
+model_name_or_path: /root/autodl-tmp/Qwen2.5-7B-Instruct
+dataset: car_dpo_train
+eval_dataset: car_dpo_validation
+dataset_dir: data
+template: qwen
+cutoff_len: 2048
+
+finetuning_type: lora
+gradient_checkpointing: true
+flash_attn: sdpa    # 使用 PyTorch 2 原生加速
+
+# DPO 偏好损失参数
+pref_beta: 0.1
+pref_loss: sigmoid
+
+per_device_train_batch_size: 4
+gradient_accumulation_steps: 2
+learning_rate: 5.0e-6
+num_train_epochs: 2.0
+logging_steps: 10
+save_steps: 500
+report_to: tensorboard
+# 评估与验证集配置（数据构造阶段已按 0.1 切分好 dpo_validation.jsonl）
+eval_strategy: steps # 评估模式：按步数评估
+eval_steps: 100 # 每 100 步进行一次验证集 Loss 计算
+per_device_eval_batch_size: 4 # 评估时的单卡 Batch Size
+
+output_dir: finetuned/dpo_cloud_zero2
+overwrite_output_dir: true
+
+bf16: true
+fp16: false
+### 框架自带的 deepspeed 绝对路径
+deepspeed: /root/autodl-tmp/LLaMA-Factory/examples/deepspeed/ds_z2_config.json
+ddp_find_unused_parameters: false

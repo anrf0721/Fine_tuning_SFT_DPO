@@ -146,6 +146,61 @@ CUDA_VISIBLE_DEVICES=0,1 python scripts/eval_sft_cloud.py --limit 10
 CUDA_VISIBLE_DEVICES=0,1 python scripts/eval_sft_cloud.py
 ```
 
+## 里程碑四：构造 DPO 偏好数据
+
+两份独立构造脚本，打分与配对逻辑完全一致（8 维业务规则：required_facts / required_questions / required_actions / 违禁拦截 / 人设合规 / 分点格式 / 回答完整度 / 工具调用），同问题内取最高分为 `chosen`、分数差 >= `--min-score-gap`（默认 1）的低分为 `rejected`，避免"几乎没有区别"的弱偏好对。差异只在推理后端与默认规模：
+
+- 本地版 `scripts/build_dpo_dataset_local.py`：transformers + PEFT 单卡采样（3060 6G 可跑，默认基座 `Qwen3-0.6B`、adapter `finetuned/sft_local_3060`），用于链路打通与 Bad Case 特征调试。
+- 云端版 `scripts/build_dpo_dataset_cloud.py`：vLLM 双卡 `n` 次并行采样（默认基座 `Qwen2.5-7B-Instruct`、adapter `finetuned/sft_cloud_zero2`，`--tensor-parallel-size 2`），用于全量 10000 对生产数据。
+
+- 问题来源 `--source`：`mixed`（默认，SFT Bad Case 全量优先 + train 种子补齐）、`bad`、`train`。
+- 采样参数：`--samples-per-prompt`（默认 6）、`--temperature`（默认 0.9）、`--seed` 可复现。
+- 切分：按问题维度 `--val-ratio 0.1`。
+
+```powershell
+# 本地小规模验证（Bad Case + train 混合）
+python scripts/build_dpo_dataset_local.py --limit 10 --samples-per-prompt 4
+# 本地只用 Bad Case 生成高密度偏好对
+python scripts/build_dpo_dataset_local.py --source bad --target-pairs 200 --samples-per-prompt 6
+```
+
+```bash
+# AutoDL 双卡全量
+CUDA_VISIBLE_DEVICES=0,1 python scripts/build_dpo_dataset_cloud.py --limit 10
+CUDA_VISIBLE_DEVICES=0,1 python scripts/build_dpo_dataset_cloud.py --target-pairs 10000 --samples-per-prompt 6
+CUDA_VISIBLE_DEVICES=0,1 python scripts/build_dpo_dataset_cloud.py --source bad --samples-per-prompt 8
+```
+
+输出（LLaMA-Factory ShareGPT 格式，DPOTrainer 可直接加载）：
+
+- `data/processed/dpo_train.jsonl`：ShareGPT pairwise（conversations + chosen + rejected）。
+- `data/processed/dpo_validation.jsonl`：按问题切出的约 10% 验证对。
+- `data/processed/dpo_samples.jsonl`：采样原文。
+
+## 里程碑六：评估 DPO 模型（SFT vs DPO）
+
+两份终评脚本，测试集固定 `data/v2/seeds/final_test`（160 条，未参与训练）。同一问题、贪婪解码，分别跑 SFT / DPO LoRA，用 7 维规则打分后算 Win Rate。
+
+- 本地版 `scripts/eval_dpo_local.py`：transformers + PEFT，先评 SFT 再评 DPO，适配 3060 6G。
+- 云端版 `scripts/eval_dpo_cloud.py`：默认 `--backend hf`（兼容 AutoDL CUDA 12.4）；驱动足够新时可用 `--backend vllm`。
+
+```powershell
+python scripts/eval_dpo_local.py --limit 5
+python scripts/eval_dpo_local.py
+```
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1 python scripts/eval_dpo_cloud.py --backend hf --limit 5
+CUDA_VISIBLE_DEVICES=0,1 python scripts/eval_dpo_cloud.py --backend hf
+```
+
+输出：
+
+- `data/processed/dpo_vs_sft_local.json` / `dpo_vs_sft_cloud.json`：合格率、均分、Win Rate、分场景对比。
+- `dpo_good_cases_*.jsonl`：DPO 优于 SFT 的案例。
+- `dpo_bad_cases_*.jsonl`：DPO 仍不合格的坏例。
+- `dpo_vs_sft_*_details.jsonl`：逐条明细。
+
 ## 依赖边界
 
 - 默认 `uv sync` 只安装 `jsonschema` 和 `pyyaml`，适合数据处理。

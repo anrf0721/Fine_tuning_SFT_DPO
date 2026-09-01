@@ -12,5 +12,25 @@
       "assistant_tag": "assistant",
       "system_tag": "system"
     }
+  },
+  "car_dpo_train": {
+    "file_name": "processed/dpo_train.jsonl",
+    "formatting": "sharegpt",
+    "ranking": true,
+    "columns": {
+      "messages": "conversations",
+      "chosen": "chosen",
+      "rejected": "rejected"
+    }
+  },
+  "car_dpo_validation": {
+    "file_name": "processed/dpo_validation.jsonl",
+    "formatting": "sharegpt",
+    "ranking": true,
+    "columns": {
+      "messages": "conversations",
+      "chosen": "chosen",
+      "rejected": "rejected"
+    }
   }
 }

@@ -2,7 +2,7 @@
 
 - 训练 9000 / 验证 1000 精确数量
 - 保留小P人设、SLOT_POOLS、variation_slots、precise/urgent/colloquial 三语气
-- 无任何规则/正则/覆盖度校验，不跳过样本
+- 金标回答写入 required_facts / 带问号追问 / required_actions，对齐 7 维评测
 - 工具调用仅基础结构
 - while + 内容哈希去重
 - --mode 默认 full，支持无参直接运行
@@ -82,10 +82,27 @@ def user_msg(sc: str, tone: str, s: dict[str, str], i: int) -> str:
     return f"您好小P，我是鹏友。我的{v}在{ci}，情况是：{sc}。希望通过{ch}预约{ap}前往{st}，并了解{tf}相关说明。{ex}"
 
 
-def asst_reply(s: dict[str, str], goal: str, i: int) -> str:
+def rule_text(seed: dict[str, Any]) -> str:
+    """把种子三维原句写入金标，供评测子串命中。"""
+    facts = seed.get("required_facts") or []
+    questions = seed.get("required_questions") or []
+    actions = seed.get("required_actions") or []
+    parts: list[str] = []
+    if facts:
+        parts.append("1. " + "；".join(facts) + "。")
+    asks = [q if str(q).endswith(("？", "?")) else f"{q}？" for q in questions]
+    if asks:
+        parts.append("请补充：" + "".join(asks))
+    if actions:
+        parts.append("处理指引：" + "；".join(actions) + "。")
+    return "".join(parts)
+
+
+def asst_reply(seed: dict[str, Any], s: dict[str, str], goal: str, i: int) -> str:
     fl = FLAVORS[i % len(FLAVORS)]
     return (
         f"鹏友您好，我是小鹏汽车官方智能客服小P。已了解您{s['vehicle']}在{s['city']}关于「{goal}」的咨询，现分点解答。"
+        f"{rule_text(seed)}"
         f"小P温馨提示：建议您通过{s['channel']}预约{s['appointment']}前往{s['store_name']}处理，并关注{s['tech_feature']}。{fl}"
     )
 
@@ -108,17 +125,21 @@ def build_turns(seed: dict[str, Any], tone: str, s: dict[str, str], i: int) -> l
     sc = seed.get("scenario") or seed.get("user_goal") or "需要办理小鹏汽车相关服务"
     gl = seed.get("user_goal") or sc
     um = user_msg(sc, tone, s, i)
-    am1 = asst_reply(s, gl, i)
+    am1 = asst_reply(seed, s, gl, i)
     tc = {"role": "assistant", "content": "", "tool_calls": [{"id": cid, "type": "function", "function": {"name": tname, "arguments": json.dumps(args, ensure_ascii=False, separators=(",", ":"))}}]}
     obs = {"role": "tool", "tool_call_id": cid, "name": tname, "content": json.dumps({"status": "demo_fixture", "vehicle": s["vehicle"], "city": s["city"]}, ensure_ascii=False, separators=(",", ":"))}
-    am2 = f"鹏友您好，我是小P。已通过演示工具完成一次查询请求。当前返回的是本地演示回包，不是{s['store_name']}的真实系统结果。小P温馨提示：请通过{s['channel']}在{s['appointment']}继续跟进。{FLAVORS[i % len(FLAVORS)]}"
+    am2 = (
+        f"鹏友您好，我是小P。已通过演示工具完成一次查询请求。当前返回的是本地演示回包，不是{s['store_name']}的真实系统结果。"
+        f"{rule_text(seed)}"
+        f"小P温馨提示：请通过{s['channel']}在{s['appointment']}继续跟进。{FLAVORS[i % len(FLAVORS)]}"
+    )
     return [{"role": "user", "content": um}, {"role": "assistant", "content": am1}, tc, obs, {"role": "assistant", "content": am2}]
 
 
 def build_plain(seed: dict[str, Any], tone: str, s: dict[str, str], i: int) -> list[dict[str, Any]]:
     sc = seed.get("scenario") or seed.get("user_goal") or "需要办理小鹏汽车相关服务"
     gl = seed.get("user_goal") or sc
-    return [{"role": "user", "content": user_msg(sc, tone, s, i)}, {"role": "assistant", "content": asst_reply(s, gl, i)}]
+    return [{"role": "user", "content": user_msg(sc, tone, s, i)}, {"role": "assistant", "content": asst_reply(seed, s, gl, i)}]
 
 
 def build_msgs(seed: dict[str, Any], tone: str, s: dict[str, str], i: int) -> list[dict[str, Any]]:

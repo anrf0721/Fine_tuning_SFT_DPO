@@ -1,0 +1,15 @@
+{"current_steps": 5, "total_steps": 60, "loss": 1.2057479858398437, "accuracy": 0.46875, "lr": 4.666666666666667e-06, "epoch": 2.6666666666666665, "percentage": 8.33, "elapsed_time": "0:00:30", "remaining_time": "0:05:31"}
+{"current_steps": 10, "total_steps": 60, "loss": 0.6796279430389405, "accuracy": 0.535714328289032, "lr": 4.25e-06, "epoch": 5.0, "percentage": 16.67, "elapsed_time": "0:01:17", "remaining_time": "0:06:26"}
+{"current_steps": 15, "total_steps": 60, "loss": 0.5658994197845459, "accuracy": 0.59375, "lr": 3.833333333333334e-06, "epoch": 7.666666666666667, "percentage": 25.0, "elapsed_time": "0:02:34", "remaining_time": "0:07:44"}
+{"current_steps": 20, "total_steps": 60, "loss": 0.45929660797119143, "accuracy": 0.785714328289032, "lr": 3.416666666666667e-06, "epoch": 10.0, "percentage": 33.33, "elapsed_time": "0:03:42", "remaining_time": "0:07:25"}
+{"current_steps": 25, "total_steps": 60, "loss": 0.30253489017486573, "accuracy": 0.90625, "lr": 3e-06, "epoch": 12.666666666666666, "percentage": 41.67, "elapsed_time": "0:05:32", "remaining_time": "0:07:45"}
+{"current_steps": 30, "total_steps": 60, "loss": 0.22676966190338135, "accuracy": 0.9285714626312256, "lr": 2.5833333333333337e-06, "epoch": 15.0, "percentage": 50.0, "elapsed_time": "0:07:11", "remaining_time": "0:07:11"}
+{"current_steps": 30, "total_steps": 60, "eval_loss": 0.8441007733345032, "epoch": 15.0, "percentage": 50.0, "elapsed_time": "0:07:18", "remaining_time": "0:07:18"}
+{"current_steps": 35, "total_steps": 60, "loss": 0.19561386108398438, "accuracy": 0.90625, "lr": 2.166666666666667e-06, "epoch": 17.666666666666668, "percentage": 58.33, "elapsed_time": "0:08:56", "remaining_time": "0:06:23"}
+{"current_steps": 40, "total_steps": 60, "loss": 0.1694413900375366, "accuracy": 0.9285714626312256, "lr": 1.75e-06, "epoch": 20.0, "percentage": 66.67, "elapsed_time": "0:10:12", "remaining_time": "0:05:06"}
+{"current_steps": 45, "total_steps": 60, "loss": 0.14999817609786986, "accuracy": 1.0, "lr": 1.3333333333333334e-06, "epoch": 22.666666666666668, "percentage": 75.0, "elapsed_time": "0:11:20", "remaining_time": "0:03:46"}
+{"current_steps": 50, "total_steps": 60, "loss": 0.09964218139648437, "accuracy": 1.0, "lr": 9.166666666666666e-07, "epoch": 25.0, "percentage": 83.33, "elapsed_time": "0:11:48", "remaining_time": "0:02:21"}
+{"current_steps": 55, "total_steps": 60, "loss": 0.12247270345687866, "accuracy": 1.0, "lr": 5.000000000000001e-07, "epoch": 27.666666666666668, "percentage": 91.67, "elapsed_time": "0:12:19", "remaining_time": "0:01:07"}
+{"current_steps": 60, "total_steps": 60, "loss": 0.09296684861183166, "accuracy": 1.0, "lr": 8.333333333333334e-08, "epoch": 30.0, "percentage": 100.0, "elapsed_time": "0:12:46", "remaining_time": "0:00:00"}
+{"current_steps": 60, "total_steps": 60, "eval_loss": 0.7914415001869202, "epoch": 30.0, "percentage": 100.0, "elapsed_time": "0:12:48", "remaining_time": "0:00:00"}
+{"current_steps": 60, "total_steps": 60, "epoch": 30.0, "percentage": 100.0, "elapsed_time": "0:12:49", "remaining_time": "0:00:00"}

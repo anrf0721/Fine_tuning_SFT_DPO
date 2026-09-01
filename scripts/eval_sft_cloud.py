@@ -1,28 +1,20 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""云端版 SFT 模型评估（evalscope 1.x 官方框架 + vLLM 推理后端，AutoDL 双卡 32G）。
-
-技术栈：
-- evalscope：评测框架（TaskConfig / ModelAPI / DataAdapter / run_task / Score）
-- vLLM：推理后端（enable_lora 挂载 SFT LoRA adapter）
-- 7 维业务质检：required_facts / required_questions / required_actions /
-  prohibited_actions(违禁拦截) / 人设合规 / 分点格式 / 回答完整度
-
-用法（AutoDL，项目根目录）：
-    CUDA_VISIBLE_DEVICES=0,1 python scripts/eval_sft_cloud.py --limit 10
-    CUDA_VISIBLE_DEVICES=0,1 python scripts/eval_sft_cloud.py          # 全量 1000 条
-
-输出：
-    data/processed/sft_eval_report.json    汇总报告（合格率、7 维度、场景得分分布）
-    data/processed/sft_bad_cases.jsonl     未通过质检样本（里程碑四 DPO rejected 池）
-    data/processed/evalscope_output/       evalscope 官方评测产物（含 JSON/HTML 报告）
-"""
+"""云端版 SFT 模型评估（evalscope 1.x 官方框架 + vLLM 双卡推理后端，AutoDL 双卡 32G）。"""
 
 from __future__ import annotations
 
+import os
+import sys
+
+# 1. 固化双卡环境变量与 V0 稳定版引擎（必须在加载 torch/vLLM 之前设置）
+# AutoDL 常把 CUDA_VISIBLE_DEVICES 设成空串，setdefault 盖不住，vLLM 会报 Device string must not be empty
+if not os.environ.get("CUDA_VISIBLE_DEVICES"):
+    os.environ["CUDA_VISIBLE_DEVICES"] = "0,1"
+os.environ["VLLM_USE_V1"] = "0"
+
 import argparse
 import json
-import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -55,7 +47,7 @@ FABRICATED_PHRASES = (
 PER_SAMPLE: List[Dict[str, Any]] = []
 
 
-# ====================== 7 维业务规则引擎（与本地版一致） ======================
+# ====================== 7 维业务规则引擎 ======================
 def score_rules(rules: Dict[str, Any], response: str) -> tuple[int, List[str]]:
     reasons: List[str] = []
 
@@ -103,28 +95,85 @@ def load_seed_map() -> Dict[str, Dict[str, Any]]:
     return seeds
 
 
-# ====================== evalscope 自定义模型后端（vLLM） ======================
-class VLLMModelAPI(ModelAPI):
-    """vLLM 推理后端（含 LoRA），实现 evalscope ModelAPI 官方接口。"""
+# ====================== evalscope 自定义模型后端（vLLM 双卡） ======================
+class HFModelAPI(ModelAPI):
+    """云端 transformers + LoRA 回退后端（驱动偏旧、vLLM 起不来时用）。"""
 
     def __init__(self, model_name: str, base_url: str | None = None,
                  api_key: str | None = None, config: GenerateConfig = GenerateConfig(), **kwargs):
         super().__init__(model_name, base_url, api_key, config, **kwargs)
-        from vllm import LLM, LoRARequest
-        from transformers import AutoTokenizer
+        import torch
+        from peft import PeftModel
+        from transformers import AutoModelForCausalLM, AutoTokenizer
 
         model_path = kwargs.get("model_path") or model_name
         adapter_path = kwargs.get("adapter_path")
+        print(f"加载 HF 双卡引擎: {model_path}")
+        self.tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
+        self.model = AutoModelForCausalLM.from_pretrained(
+            model_path,
+            torch_dtype=torch.bfloat16 if torch.cuda.is_available() else torch.float32,
+            device_map="auto",
+            trust_remote_code=True,
+        )
+        if adapter_path:
+            print(f"挂载 LoRA: {adapter_path}")
+            self.model = PeftModel.from_pretrained(self.model, adapter_path, is_trainable=False)
+        self.model.eval()
 
-        print(f"加载 vLLM 引擎: {model_path} (tensor_parallel={kwargs.get('tensor_parallel_size', 2)})")
+    def generate(self, input, tools=None, tool_choice: str = "auto",
+                 config: GenerateConfig | None = None) -> ModelOutput:
+        import torch
+        messages = [{"role": m.role, "content": m.content} for m in input]
+        prompt = self.tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+        inputs = self.tokenizer(prompt, return_tensors="pt").to(self.model.device)
+        cfg = (config or self.config).model_dump(exclude_none=True)
+        gen_kwargs = {
+            "max_new_tokens": cfg.get("max_tokens", 512),
+            "do_sample": True,
+            "temperature": cfg.get("temperature", 0.7),
+            "top_p": cfg.get("top_p", 0.8),
+        }
+        with torch.no_grad():
+            outputs = self.model.generate(**inputs, **gen_kwargs)
+        text = self.tokenizer.decode(outputs[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True).strip()
+        return ModelOutput.from_content(self.model_name, text, "stop")
+
+
+class VLLMModelAPI(ModelAPI):
+    """vLLM 双卡推理后端（含 LoRA）。AutoDL 驱动过旧时请用 --backend hf。"""
+
+    def __init__(self, model_name: str, base_url: str | None = None,
+                 api_key: str | None = None, config: GenerateConfig = GenerateConfig(), **kwargs):
+        super().__init__(model_name, base_url, api_key, config, **kwargs)
+        from vllm import LLM
+        from vllm.lora.request import LoRARequest
+        from transformers import AutoTokenizer
+        import torch
+
+        model_path = kwargs.get("model_path") or model_name
+        adapter_path = kwargs.get("adapter_path")
+        tp_size = kwargs.get("tensor_parallel_size", 2)
+
+        print(f"加载 vLLM 双卡引擎: {model_path} (tensor_parallel={tp_size})")
+        print(f"CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES')!r}")
+        if not torch.cuda.is_available():
+            raise RuntimeError("当前进程看不到 CUDA。请 CUDA_VISIBLE_DEVICES=0,1 后重试，或改用 --backend hf")
+        print(f"CUDA 设备数: {torch.cuda.device_count()} | {torch.cuda.get_device_name(0)}")
+        n_gpu = torch.cuda.device_count()
+        if tp_size > n_gpu:
+            print(f"[警告] tensor_parallel={tp_size} 大于可见 GPU {n_gpu}，改为 {n_gpu}")
+            tp_size = max(1, n_gpu)
         self._llm = LLM(
             model=model_path,
             enable_lora=bool(adapter_path),
             max_lora_rank=128,
-            max_lora_len=4096,
+            max_model_len=4096,
             gpu_memory_utilization=0.9,
             dtype="auto",
-            tensor_parallel_size=kwargs.get("tensor_parallel_size", 2),
+            tensor_parallel_size=tp_size,
+            trust_remote_code=True,
+            enforce_eager=True,
         )
         self._lora = LoRARequest("sft_adapter", 1, adapter_path) if adapter_path else None
         self._tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
@@ -132,10 +181,8 @@ class VLLMModelAPI(ModelAPI):
     def generate(self, input, tools=None, tool_choice: str = "auto",
                  config: GenerateConfig | None = None) -> ModelOutput:
         from vllm import SamplingParams
-
         messages = [{"role": m.role, "content": m.content} for m in input]
         prompt = self._tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-
         cfg = (config or self.config).model_dump(exclude_none=True)
         sampling = SamplingParams(
             temperature=cfg.get("temperature", 0.7),
@@ -147,7 +194,7 @@ class VLLMModelAPI(ModelAPI):
         return ModelOutput.from_content(self.model_name, text, "stop")
 
 
-# ====================== evalscope 自定义评测适配器（与本地版一致） ======================
+# ====================== evalscope 自定义评测适配器 ======================
 @register_benchmark(BenchmarkMeta(
     name="xiaopeng_rules",
     dataset_id="xiaopeng_rules",
@@ -181,11 +228,24 @@ class XiaopengQAAdapter(GeneralQAAdapter):
         score, reasons = score_rules(rules, filtered_prediction)
         passed = score >= 6
 
+        # 健壮提取 user_input（兼容枚举对象与多层结构）
         user_input = ""
-        sample = getattr(task_state, "sample", None)
-        for msg in sample.input if sample else []:
-            if getattr(msg, "role", "") == "user":
-                user_input = msg.content
+        msgs = (
+            getattr(task_state, "input", None)
+            or getattr(getattr(task_state, "sample", None), "input", None)
+            or []
+        )
+        for msg in msgs:
+            if isinstance(msg, dict):
+                role = msg.get("role") or msg.get("from") or ""
+                content = msg.get("content") or msg.get("value") or ""
+            else:
+                role_obj = getattr(msg, "role", "")
+                role = getattr(role_obj, "value", role_obj)
+                content = getattr(msg, "content", "")
+
+            if str(role).lower() in ("user", "human"):
+                user_input = content
                 break
 
         PER_SAMPLE.append({
@@ -199,11 +259,16 @@ class XiaopengQAAdapter(GeneralQAAdapter):
             "reasons": reasons,
         })
 
+        # 注入扣分明细到 explanation，供网页端展示
+        reason_desc = "；".join(reasons) if reasons else "全部规则校验通过"
+        explanation = f"【得分: {score}/7 | {'合格' if passed else '不合格'}】{reason_desc}"
+
         return Score(
             value={"business_rules": float(score)},
             main_score_name="business_rules",
             prediction=original_prediction,
             extracted_prediction=filtered_prediction,
+            explanation=explanation,
             metadata={"passed": passed, "reasons": reasons},
         )
 
@@ -286,7 +351,7 @@ def write_report(limit: int) -> None:
             if not s["passed"]:
                 f.write(json.dumps(s, ensure_ascii=False) + "\n")
 
-    print("\n=== 评估完成（evalscope + vLLM） ===")
+    print("\n=== 评估完成（evalscope + vLLM 双卡） ===")
     print(f"合格率: {report['qualified_rate']:.1%} ({passed_n}/{total})")
     print(f"坏例: {report['bad_cases_count']} 条 -> {BAD_PATH}")
     print(f"报告: {REPORT_PATH}")
@@ -295,13 +360,15 @@ def write_report(limit: int) -> None:
 
 # ====================== 主流程 ======================
 def main() -> int:
-    parser = argparse.ArgumentParser(description="云端 SFT 模型评估（evalscope + vLLM）")
+    parser = argparse.ArgumentParser(description="云端 SFT 模型评估（evalscope + vLLM 双卡）")
     parser.add_argument("--model", default=BASE_MODEL_PATH, help="基座模型路径")
     parser.add_argument("--adapter", default=str(ADAPTER_PATH), help="LoRA adapter 路径")
     parser.add_argument("--no-adapter", action="store_true", help="只评测基座模型，不挂载 LoRA")
     parser.add_argument("--limit", type=int, default=0, help="只评测前 N 条（0=全量）")
     parser.add_argument("--offset", type=int, default=0, help="从验证集第 N 条开始评测")
-    parser.add_argument("--tensor-parallel-size", type=int, default=2, help="vLLM tensor parallel 卡数")
+    parser.add_argument("--tensor-parallel-size", type=int, default=2, help="vLLM tensor parallel 卡数（默认双卡 2）")
+    parser.add_argument("--backend", choices=("vllm", "hf"), default="hf",
+                        help="推理后端：hf=transformers 双卡（默认，兼容 AutoDL CUDA 12.4）；vllm=需驱动足够新")
     args = parser.parse_args()
 
     model_path = Path(args.model).expanduser()
@@ -317,21 +384,31 @@ def main() -> int:
         records = records[:args.limit]
     seed_map = load_seed_map()
     eval_records = build_eval_records(records, seed_map)
-    print(f"验证集: {len(eval_records)} 条 | 模型: {model_path}")
+    print(f"验证集: {len(eval_records)} 条 | 模型: {model_path} | 双卡张量并行: {args.tensor_parallel_size}")
 
     EVAL_DATA.parent.mkdir(parents=True, exist_ok=True)
     EVAL_DATA.write_text(
         "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in eval_records), encoding="utf-8"
     )
 
-    task_cfg = TaskConfig(
-        model=VLLMModelAPI(
+    if args.backend == "hf":
+        model_api = HFModelAPI(
+            model_name="xiaopeng_hf_cloud",
+            model_path=str(model_path),
+            adapter_path=str(adapter_path) if not args.no_adapter else None,
+        )
+        model_id = "xiaopeng_hf_cloud"
+    else:
+        model_api = VLLMModelAPI(
             model_name="xiaopeng_vllm_cloud",
             model_path=str(model_path),
             adapter_path=str(adapter_path) if not args.no_adapter else None,
             tensor_parallel_size=args.tensor_parallel_size,
-        ),
-        model_id="xiaopeng_vllm_cloud",
+        )
+        model_id = "xiaopeng_vllm_cloud"
+    task_cfg = TaskConfig(
+        model=model_api,
+        model_id=model_id,
         datasets=["xiaopeng_rules"],
         dataset_args={"xiaopeng_rules": {"local_path": str(EVAL_DATA), "metric_list": ["business_rules"]}},
         generation_config=GenerateConfig(temperature=0.7, top_p=0.8, max_tokens=512),

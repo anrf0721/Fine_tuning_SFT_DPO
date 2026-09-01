@@ -1,0 +1,33 @@
+{
+  "total": 2,
+  "sft_passed": 0,
+  "dpo_passed": 0,
+  "sft_qualified_rate": 0.0,
+  "dpo_qualified_rate": 0.0,
+  "sft_avg_score": 3.0,
+  "dpo_avg_score": 3.0,
+  "dpo_win": 0,
+  "dpo_lose": 0,
+  "tie": 2,
+  "dpo_win_rate": 0.0,
+  "dpo_win_rate_ex_tie": 0.0,
+  "category": {
+    "用车与智能功能支持": {
+      "count": 2,
+      "sft_avg": 3.0,
+      "dpo_avg": 3.0,
+      "win_rate": 0.0
+    }
+  },
+  "split": "final_test",
+  "backend": "transformers+peft",
+  "model": "E:/尚硅谷/software/model_qwen3_06B",
+  "sft_adapter": "C:\\python file\\kb_0515\\customer_service_agent\\finetuned\\sft_local_3060",
+  "dpo_adapter": "C:\\python file\\kb_0515\\customer_service_agent\\finetuned\\dpo_local_3060",
+  "generation": {
+    "do_sample": false,
+    "max_new_tokens": 64
+  },
+  "core_question": "DPO 是否在不明显破坏 SFT 基础能力的情况下，使模型更加符合汽车客服业务规则和回答偏好。",
+  "conclusion": "DPO 平均分不低于 SFT，且未明显拉低合格率。"
+}

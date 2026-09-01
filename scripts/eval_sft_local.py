@@ -239,7 +239,8 @@ class XiaopengQAAdapter(GeneralQAAdapter):
         passed = score >= 6
 
         user_input = ""
-        for msg in getattr(task_state, "sample", None) and task_state.sample.input or []:
+        msgs = task_state.input if isinstance(getattr(task_state, "input", None), list) else []
+        for msg in msgs:
             if getattr(msg, "role", "") == "user":
                 user_input = msg.content
                 break
