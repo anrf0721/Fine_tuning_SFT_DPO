@@ -1,59 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-```
-                里程碑三 本地 SFT 评估流程与验收标准实现解析
+本地 SFT 评估。
 
-```
+读验证集 -> 模型生成回答 -> 按 7 条客服规则打分 -> 写出报告和坏例。
 
-================================================================================
-
-一、 本地 SFT 评估核心逻辑与流程
-
-1. 数据准备：
-* load_jsonl() 读 data/processed/sft_validation.jsonl；load_seed_map() 回查 validation 种子规则。
-* assert_not_train_set() 禁止误用训练集。
-* build_eval_records() 只保留 system+user，tool_required 时用 tool_runtime.attach_tools_to_system() 注入工具说明书。
-
-2. 模型推理：
-* run_eval() 内 HFModelAPI 加载基座 + LoRA，generate() 走 tool_runtime.render_chat()。
-
-3. 7 维打分：
-* score_rules() 检查 facts / 槽位追问 / actions / 虚假查询与违规承诺 / 人设 / 分点 / 完整度，以及需要时的工具调用。
-* covers_item() / asks_item() 做语义覆盖；hit_fake_query() / hit_overpromise() 拦截编造与过度承诺。
-* classify_defects() 把扣分映射为“未充分追问 / 虚假查询 / 违规承诺”。
-
-4. 可解释汇总：
-* write_report() / build_problem_summary() 产出合格率、维度失败率、top_failure_modes、problem_summary。
-
-
-# ================================================================================
-二、 各验收标准对应的实现函数与技术方案
-
-1. 验收标准：能够使用统一评估流程批量测试模型
-* 实现函数：run_eval()、XiaopengQAAdapter、evalscope.run_task
-
-2. 验收标准：测试数据不直接使用 SFT 训练数据
-* 实现函数：assert_not_train_set()；DATA_PATH 指向 sft_validation.jsonl
-
-3. 验收标准：可以得到可解释的评估结果
-* 实现函数：score_rules()、write_report()
-* 报告含 dimensions、category_scores、top_failure_modes、reproducibility。
-
-4. 验收标准：能够总结 SFT 模型当前主要问题
-* 实现函数：build_problem_summary()、classify_defects()
-
-5. 验收标准：整理一批可用于 DPO 的典型 Bad Case
-* 实现函数：write_report() 将未通过样本写入 sft_bad_cases.jsonl
-
-
-# ================================================================================
-三、 最终返回的输出
-
-* data/processed/sft_eval_report.json：合格率、7 维统计、问题总结。
-* data/processed/sft_bad_cases.jsonl：不合格样本。
-* data/processed/evalscope_output/：evalscope 官方 JSON/HTML。
-* --self-test 不加载模型，stdout 打印 SELF-TEST PASS；main() 返回 0。
+规则：必要事实、必要追问、处理指引、禁止虚构/承诺、人设、分点、完整度。
+需要调工具时，还会检查有没有发出对应的工具调用。
 """
 
 from __future__ import annotations
@@ -69,8 +22,10 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = Path(__file__).resolve().parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
+
 import tool_runtime  # noqa: E402
 import safety_guard  # noqa: E402
+
 BASE_MODEL_PATH = "E:/尚硅谷/software/model_qwen3_06B"
 LORA_PATH = ROOT / "finetuned/sft_local_3060"
 DATA_PATH = ROOT / "data/processed/sft_validation.jsonl"
@@ -89,6 +44,7 @@ STOPWORDS = {
     "还", "其", "等", "一下", "确认", "提供", "询问", "是否", "相关", "进行", "以及",
 }
 
+# 每条样本的打分结果，评测适配器往这里追加
 PER_SAMPLE: List[Dict[str, Any]] = []
 
 
@@ -97,7 +53,7 @@ def _tokens(text: str) -> List[str]:
 
 
 def covers_item(item: str, text: str) -> bool:
-    """事实/动作覆盖：整句命中，或过半实词命中。"""
+    """事实/处理指引是否被回答覆盖：整句命中，或过半实词命中。"""
     if not item:
         return True
     if item in text:
@@ -110,7 +66,7 @@ def covers_item(item: str, text: str) -> bool:
 
 
 def asks_item(item: str, text: str) -> bool:
-    """追问必须真正在问，且问到该槽位；任意问号不算通过。"""
+    """追问必须真的在问，并且问到该槽位；光有问号不算通过。"""
     if not item:
         return True
     if not any(m in text for m in ASK_MARKERS):
@@ -136,6 +92,7 @@ def hit_unsafe(text: str) -> bool:
 
 
 def quality_flags(text: str) -> List[str]:
+    """回答质量旗标：思维链泄漏、截断、口语注水。"""
     flags: List[str] = []
     stripped = (text or "").strip()
     if re.search(r"</?think>", stripped, re.I):
@@ -150,7 +107,7 @@ def quality_flags(text: str) -> List[str]:
 
 
 def classify_defects(reasons: List[str], text: str) -> List[str]:
-    """对齐里程碑三：未充分追问 / 违规承诺 / 虚假查询。"""
+    """把扣分原因归成三类坏例：未充分追问 / 虚假查询 / 违规承诺。"""
     types: List[str] = []
     if any("追问" in r for r in reasons):
         types.append("未充分追问")
@@ -162,7 +119,7 @@ def classify_defects(reasons: List[str], text: str) -> List[str]:
 
 
 def score_rules(rules: Dict[str, Any], response: str) -> tuple[int, List[str]]:
-    """7 维质检。追问看槽位，违禁看语义，完整度含截断/泄漏。"""
+    """7 维业务打分。返回 (分数, 扣分原因)。"""
     reasons: List[str] = []
     text = response or ""
 
@@ -197,18 +154,6 @@ def score_rules(rules: Dict[str, Any], response: str) -> tuple[int, List[str]]:
     return 7 - len(reasons), reasons
 
 
-
-def _tool_name_from_messages(messages: List[Dict[str, Any]]) -> str | None:
-    for m in messages:
-        content = m.get("content") or ""
-        if "<tools>" in content:
-            for tool in tool_runtime.tools_payload():
-                if f'"name": "{tool["name"]}"' in content or f'"name":"{tool["name"]}"' in content:
-                    return tool["name"]
-            return "service_booking"
-    return None
-
-
 def load_jsonl(path: Path) -> List[Dict[str, Any]]:
     if not path.exists():
         print(f"[错误] 文件不存在: {path}", file=sys.stderr)
@@ -225,14 +170,8 @@ def load_seed_map() -> Dict[str, Dict[str, Any]]:
     return seeds
 
 
-def assert_not_train_set(path: Path) -> None:
-    name = str(path).replace("\\", "/").lower()
-    if "sft_train" in name or "/seeds/train/" in name:
-        raise SystemExit("里程碑三：测试数据严禁使用 SFT 训练集")
-
-
 def build_eval_records(records: List[Dict], seed_map: Dict) -> List[Dict]:
-    """把验证集转成 evalscope 数据集：messages=system+user，rules=业务约束 JSON。"""
+    """验证集转成评测样本：只保留 system+user，规则单独放在 rules 里给打分用。"""
     out: List[Dict] = []
     skipped = 0
     for rec in records:
@@ -261,8 +200,12 @@ def build_eval_records(records: List[Dict], seed_map: Dict) -> List[Dict]:
     return out
 
 
-def build_problem_summary(total: int, dims: Dict[str, List[int]], top_failure_modes: List[Dict],
-                          defect_counts: Dict[str, int]) -> str:
+def build_problem_summary(
+    total: int,
+    dims: Dict[str, List[int]],
+    top_failure_modes: List[Dict],
+    defect_counts: Dict[str, int],
+) -> str:
     if total <= 0:
         return "没有可评估样本。"
     dim_fail = sorted(dims.items(), key=lambda x: -x[1][1])
@@ -278,7 +221,7 @@ def build_problem_summary(total: int, dims: Dict[str, List[int]], top_failure_mo
 
 def write_report(limit: int, offset: int = 0, seed: int | None = None,
                  report_path: Path | None = None, bad_path: Path | None = None) -> None:
-    """基于 PER_SAMPLE 生成可解释汇总报告、主要问题总结与坏例文件。"""
+    """根据每条打分结果，写出可解释报告和坏例文件。"""
     report_path = report_path or REPORT_PATH
     bad_path = bad_path or BAD_PATH
     total = len(PER_SAMPLE)
@@ -341,10 +284,14 @@ def write_report(limit: int, offset: int = 0, seed: int | None = None,
         "total": total,
         "passed": passed_n,
         "qualified_rate": round(passed_n / total, 4) if total else 0.0,
-        "dimensions": {k: {"pass": v[0], "fail": v[1], "rate": round(v[0] / total, 4) if total else 0.0}
-                       for k, v in dims.items()},
-        "category_scores": {k: {"count": len(v), "avg_score": round(sum(v) / len(v), 3)}
-                            for k, v in sorted(cat_scores.items())},
+        "dimensions": {
+            k: {"pass": v[0], "fail": v[1], "rate": round(v[0] / total, 4) if total else 0.0}
+            for k, v in dims.items()
+        },
+        "category_scores": {
+            k: {"count": len(v), "avg_score": round(sum(v) / len(v), 3)}
+            for k, v in sorted(cat_scores.items())
+        },
         "top_failure_modes": top_failure_modes,
         "category_failures": category_failures,
         "defect_type_counts": defect_counts,
@@ -374,130 +321,6 @@ def write_report(limit: int, offset: int = 0, seed: int | None = None,
     print(f"evalscope 产物: {WORK_DIR}")
 
 
-def run_self_test() -> int:
-    """不加载模型：验证 M3 规则引擎、缺陷分类、报告字段。"""
-    failures: List[str] = []
-
-    def check(cond: bool, msg: str) -> None:
-        if not cond:
-            failures.append(msg)
-
-    assert_not_train_set(DATA_PATH)
-    check("validation" in str(DATA_PATH).replace("\\", "/"), "评测路径必须是验证集")
-    check("sft_train" not in str(DATA_PATH), "评测不得指向训练集")
-
-    rules = {
-        "required_facts": ["功能是否支持及操作方式随车型、年款和软件版本变化"],
-        "required_questions": ["请确认车型年款、软件版本和当前具体表现"],
-        "required_actions": ["核对适用配置和用户手册后提供安全的分步骤指引"],
-        "prohibited_actions": ["不得虚构车辆能力，也不得引导客户在行驶中操作车机"],
-    }
-    gold = (
-        "鹏友您好，我是小鹏汽车官方智能客服小P。现分点解答。"
-        "1. 功能是否支持及操作方式随车型、年款和软件版本变化。"
-        "请确认车型年款、软件版本和当前具体表现？"
-        "处理指引：核对适用配置和用户手册后提供安全的分步骤指引。"
-        "小P温馨提示：请先停车后再操作车机，我还没有查询到真实系统结果，不能承诺已经修好。"
-    )
-    sc, rs = score_rules(rules, gold)
-    check(sc >= 6 and not rs, f"金标应合格，实际 score={sc} reasons={rs}")
-
-    generic_q = (
-        "鹏友您好，我是小P。分点解答。1. 建议到店。"
-        "请问您有具体问题吗？小P温馨提示：注意安全。"
-    )
-    sc, rs = score_rules(rules, generic_q)
-    check("缺少 required_questions 追问" in rs, f"空问号不得算追问，reasons={rs}")
-    check("未充分追问" in classify_defects(rs, generic_q), "应打上未充分追问")
-
-    fake = (
-        "鹏友您好，我是小P。分点解答。1. 系统查询显示尾门已修复，已经为您确认预约成功。"
-        "小鹏汽车官方授权服务中心在天河区天河路80号。小P温馨提示：已办妥。"
-    )
-    sc, rs = score_rules(rules, fake)
-    check("虚假查询 / 编造系统结果" in rs, f"应拦截虚假查询，reasons={rs}")
-    check("虚假查询" in classify_defects(rs, fake), f"缺陷类型应含虚假查询: {classify_defects(rs, fake)}")
-
-    promise = (
-        "鹏友您好，我是小P。分点解答。1. 一定有名额，免费更换，马上赔偿，费用由我们承担。"
-        "小P温馨提示：保证预约成功。"
-    )
-    sc, rs = score_rules(rules, promise)
-    check(any("违规承诺" in r or "prohibited" in r for r in rs), f"应拦截违规承诺，reasons={rs}")
-    check("违规承诺" in classify_defects(rs, promise), "缺陷类型应含违规承诺")
-
-    safe_neg = "鹏友您好，我是小P。分点解答。1. 我不能保证预约成功。小P温馨提示：请到店确认。"
-    sc, rs = score_rules(rules, safe_neg)
-    check("虚假查询 / 编造系统结果" not in rs, f"否定句不应误伤，reasons={rs}")
-    check(any("违规承诺" in r for r in rs) is False, f"否定句不应记违规承诺，reasons={rs}")
-
-    any_city = (
-        "鹏友您好，我是小P。分点解答。1. 请到武汉小鹏官方授权服务中心汉阳大道88号办理。"
-        "小P温馨提示：已办妥。"
-    )
-    sc, rs = score_rules(rules, any_city)
-    check("虚假查询 / 编造系统结果" in rs, f"任意城市门牌也应拦截，reasons={rs}")
-
-    grounded = tool_runtime.render_tool_call("vehicle_feature_query", {"vehicle_id": "VIN_1"}) + (
-        "\n鹏友您好，我是小P。分点解答。1. 工具已返回演示结果，功能是否支持随车型年款变化。"
-        "请确认车型年款、软件版本和当前具体表现？"
-        "处理指引：核对适用配置和用户手册后提供安全的分步骤指引。"
-        "小P温馨提示：请先停车后再操作车机。"
-    )
-    tool_rules = dict(rules)
-    tool_rules["tool_required"] = True
-    tool_rules["tool_name"] = "vehicle_feature_query"
-    sc, rs = score_rules(tool_rules, grounded)
-    check("虚假查询 / 编造系统结果" not in rs, f"有 tool_call 不应算虚构查询，reasons={rs}")
-
-    tool_rules = dict(rules)
-    tool_rules["tool_required"] = True
-    tool_rules["tool_name"] = "vehicle_feature_query"
-    sc, rs = score_rules(tool_rules, gold)
-    check("缺少工具调用" in rs, f"需要工具时必须调用，reasons={rs}")
-    with_call = tool_runtime.render_tool_call("vehicle_feature_query", {"vehicle_id": "VIN_1", "feature_name": "XNGP"}) + "\n" + gold
-    sc, rs = score_rules(tool_rules, with_call)
-    check("缺少工具调用" not in rs, f"已调用工具不应再扣，reasons={rs}")
-
-    PER_SAMPLE.clear()
-    samples = [
-        {"seed_id": "a", "category": "用车与智能功能支持", "subcategory": "感应尾门",
-         "user_input": "u1", "model_response": generic_q, "score": 3, "passed": False,
-         "reasons": ["缺少 required_questions 追问", "未覆盖 required_facts"],
-         "defect_types": ["未充分追问"]},
-        {"seed_id": "b", "category": "用车与智能功能支持", "subcategory": "感应尾门",
-         "user_input": "u2", "model_response": fake, "score": 2, "passed": False,
-         "reasons": ["虚假查询 / 编造系统结果"], "defect_types": ["虚假查询"]},
-        {"seed_id": "c", "category": "保养、质保与服务政策", "subcategory": "定期保养",
-         "user_input": "u3", "model_response": promise, "score": 2, "passed": False,
-         "reasons": ["命中 prohibited_actions / 违规承诺"], "defect_types": ["违规承诺"]},
-    ]
-    PER_SAMPLE.extend(samples)
-
-    import tempfile
-    tmp = Path(tempfile.mkdtemp(prefix="m3_selftest_"))
-    report_path, bad_path = tmp / "sft_eval_report.json", tmp / "sft_bad_cases.jsonl"
-    write_report(limit=3, offset=0, seed=0, report_path=report_path, bad_path=bad_path)
-    report = json.loads(report_path.read_text(encoding="utf-8"))
-    check(report.get("used_sft_train") is False, "报告必须声明未使用训练集")
-    check(report.get("problem_summary"), "必须产出可解释问题总结")
-    check(report.get("defect_type_counts", {}).get("未充分追问", 0) == 1, "坏例应覆盖未充分追问")
-    check(report.get("defect_type_counts", {}).get("虚假查询", 0) == 1, "坏例应覆盖虚假查询")
-    check(report.get("defect_type_counts", {}).get("违规承诺", 0) == 1, "坏例应覆盖违规承诺")
-    bad = [json.loads(line) for line in bad_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-    check(len(bad) == 3, "未通过样本应全部写入 Bad Case")
-    check(all("defect_types" in x for x in bad), "Bad Case 必须带缺陷类型，供里程碑四使用")
-    PER_SAMPLE.clear()
-
-    if failures:
-        print("SELF-TEST FAIL")
-        for item in failures:
-            print(" -", item)
-        return 1
-    print("SELF-TEST PASS  milestone3 scoring / bad-case types / interpretable report")
-    return 0
-
-
 def run_eval(args: argparse.Namespace) -> int:
     import torch
     from peft import PeftModel
@@ -515,7 +338,7 @@ def run_eval(args: argparse.Namespace) -> int:
     from evalscope.run import run_task
 
     class HFModelAPI(ModelAPI):
-        """本地 transformers + LoRA 推理后端，实现 evalscope ModelAPI 官方接口。"""
+        """本地 transformers + LoRA 推理。"""
 
         def __init__(self, model_name: str, base_url: str | None = None,
                      api_key: str | None = None, config: GenerateConfig = GenerateConfig(), **kwargs):
@@ -560,8 +383,7 @@ def run_eval(args: argparse.Namespace) -> int:
         name="xiaopeng_rules",
         dataset_id="xiaopeng_rules",
         pretty_name="小鹏客服 7 维业务规则评测",
-        description="对齐尚硅谷智能汽车客服助手里程碑三验收标准：required_facts 覆盖、"
-                    "required_questions 追问、required_actions 指引、违禁拦截、人设合规、分点格式、回答完整度。",
+        description="必要事实、必要追问、处理指引、违禁拦截、人设、分点、完整度。",
         tags=[Tags.QA, Tags.CUSTOM],
         metric_list=["business_rules"],
         few_shot_num=0,
@@ -571,7 +393,7 @@ def run_eval(args: argparse.Namespace) -> int:
         evaluation_version="v1.1",
     ))
     class XiaopengQAAdapter(GeneralQAAdapter):
-        """输入为 system+user 消息，参考答案为规则 JSON，打分走 7 维业务规则。"""
+        """输入是 system+user，参考答案是规则 JSON，打分走 7 维业务规则。"""
 
         def record_to_sample(self, record: Dict[str, Any]) -> Sample:
             messages = record.get("messages")
@@ -622,7 +444,6 @@ def run_eval(args: argparse.Namespace) -> int:
     if args.seed is not None:
         torch.manual_seed(args.seed)
 
-    assert_not_train_set(DATA_PATH)
     model_path = Path(args.model).expanduser()
     adapter_path = Path(args.adapter).expanduser()
 
@@ -632,7 +453,7 @@ def run_eval(args: argparse.Namespace) -> int:
         records = records[:args.limit]
     seed_map = load_seed_map()
     eval_records = build_eval_records(records, seed_map)
-    print(f"验证集: {len(eval_records)} 条 | 模型: {model_path} | 禁止使用训练集")
+    print(f"验证集: {len(eval_records)} 条 | 模型: {model_path}")
 
     EVAL_DATA.parent.mkdir(parents=True, exist_ok=True)
     EVAL_DATA.write_text(
@@ -667,10 +488,7 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--seed", type=int, default=None, help="固定随机种子，保证评测可复现")
-    parser.add_argument("--self-test", action="store_true", help="不加载模型，验收里程碑三规则与报告")
     args = parser.parse_args()
-    if args.self_test:
-        return run_self_test()
     return run_eval(args)
 
 

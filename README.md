@@ -261,7 +261,6 @@ python scripts/check_tool_calls.py --seed <seed_id>
 ```powershell
 python scripts/eval_sft_local.py --limit 5     # 冒烟
 python scripts/eval_sft_local.py               # 全量
-python scripts/eval_sft_local.py --self-test   # 不加载模型，只验收规则
 ```
 
 云端加 `--backend hf|vllm`。
@@ -279,7 +278,6 @@ python scripts/eval_sft_local.py --self-test   # 不加载模型，只验收规�
 用 **SFT 模型** 对同一问题多次随机采样，业务分与文风分分开，`pair_allowed()` 要求业务分差足够，拦截「只因更长而获胜」。题源默认 `mixed`：优先 Bad Case，再用 SFT 训练问题补齐。按问题切 10% 验证集，同一问题不跨集合。
 
 ```powershell
-python scripts/build_dpo_dataset_local.py --self-test
 python scripts/build_dpo_dataset_local.py --limit 10 --samples-per-prompt 4
 python scripts/build_dpo_dataset_local.py --source mixed --target-pairs 10000
 ```

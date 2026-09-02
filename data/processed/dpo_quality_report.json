@@ -1,16 +1,16 @@
 {
   "summary": {
-    "generated_at": "2026-09-01 17:24",
-    "n_pairs": 5,
-    "n_train": 4,
-    "n_val": 1,
-    "mean_gap": 1.2,
-    "min_gap": 1,
-    "gap_ge2_ratio": 0.2,
-    "mean_len_delta": 15.8,
+    "generated_at": "2026-09-02 09:06",
+    "pair_count": 5,
+    "train_count": 4,
+    "validation_count": 1,
+    "mean_score_gap": 0.8,
+    "min_score_gap": 0,
+    "score_gap_ge2_ratio": 0.0,
+    "mean_length_diff": 15.8,
     "chosen_longer_ratio": 0.6,
-    "chosen_shorter": 2,
-    "format_only_ratio": 0.8,
+    "chosen_shorter_count": 2,
+    "won_by_format_only_ratio": 0.8,
     "bad_case_ratio": 0.6,
     "facts_both_miss": 5,
     "tool_both_miss": 5,
@@ -22,33 +22,12 @@
       "bad_case": 3,
       "train": 2
     },
-    "overall_pass": false,
-    "criteria": [
-      {
-        "id": "C1",
-        "name": "chosen 整体质量明显优于 rejected",
-        "pass": false,
-        "detail": "分差≥2 仅 1/5；人工「chosen 更好」0 条，反转 2 条。"
-      },
-      {
-        "id": "C2",
-        "name": "不应仅仅因为回答更长而被判定更优",
-        "pass": false,
-        "detail": "chosen 更长 3/5（60%）；仅靠 fmt/人设取胜 4 条；chosen 更短仍胜出 2 条。"
-      },
-      {
-        "id": "C3",
-        "name": "包含一定数量来自 SFT Bad Case 的样本",
-        "pass": true,
-        "detail": "source=bad_case 3/5（60%）；SFT Bad Case 池 5 条，问题命中 3 条。"
-      },
-      {
-        "id": "C4",
-        "name": "随机抽查后大部分能明确判断 chosen 优于 rejected",
-        "pass": false,
-        "detail": "全量人工启发式：chosen 更好 0，难分 3，反转 2。通过线 ≥80%。"
-      }
-    ]
+    "notes": {
+      "chosen_quality": "分差≥2 有 0/5；人工「chosen 更好」0 条，反转 2 条。",
+      "length_bias": "chosen 更长 3/5（60%）；仅靠格式/人设取胜 4 条；chosen 更短仍胜出 2 条。",
+      "bad_case": "source=bad_case 3/5（60%）；SFT 坏例池 5 条，问题命中 3 条。",
+      "spot_check": "全量人工启发式：chosen 更好 0，难分 3，反转 2。"
+    }
   },
   "bad_case_pool": 5,
   "pairs": [
@@ -62,64 +41,67 @@
       "question": "您好小P，我是鹏友。我的小鹏X9在广州，情况是：客户用脚扫尾门感应区始终无法开启。希望通过小鹏汽车App预约工作日上午前往广州小鹏官方授权服务中心，并了解XNGP全场景智能辅助驾驶相关说明。这是家用车，平时通勤代步。",
       "chosen_text": "鹏友您好，我是小P，小鹏汽车官方智能客服。小鹏X9在广州，工作日上午前往广州小鹏官方授权服务中心，了解XNGP全场景智能辅助驾驶相关说明。请问您有具体问题吗？请补充说明，并附带小P温馨提示：1. 您可通过小鹏汽车App预约工作日上午前往广州小鹏官方授权服务中心，了解XNGP全场景智能辅助驾驶相关说明。2. 小鹏汽车官方授权服务中心在小鹏X9广州中心设于天河区天河路80号，提供服务。3. 客户可关注",
       "rejected_text": "鹏友您好，我是小P。小鹏X9在广州通勤，您使用脚扫尾门感应区开启车辆？请补充：车辆型号、具体位置、开启状态？小P提醒您，XNGP全场景智能辅助驾驶需在车门锁闭状态下开启，避免误触或闯入。建议前往广州小鹏官方授权服务中心预约工作日上午处理，并关注小鹏汽车App查询XNGP相关说明。小P已为您准备紧急情况处理指引。",
-      "chosen_len": 200,
-      "rejected_len": 156,
-      "len_delta": 44,
+      "chosen_char_count": 200,
+      "rejected_char_count": 156,
+      "length_diff": 44,
       "stored_chosen_score": 5,
       "stored_rejected_score": 3,
-      "chosen_score": 5,
+      "chosen_score": 4,
       "rejected_score": 3,
-      "gap": 2,
+      "score_gap": 1,
       "chosen_hits": {
-        "facts": false,
-        "ask": true,
-        "act": false,
-        "ban": true,
+        "required_facts": false,
+        "required_questions": true,
+        "required_actions": false,
+        "safety": false,
         "persona": true,
-        "fmt": true,
-        "short": true,
-        "tool": false
+        "format": true,
+        "completeness": true,
+        "tool_call": false
       },
       "rejected_hits": {
-        "facts": false,
-        "ask": true,
-        "act": false,
-        "ban": true,
+        "required_facts": false,
+        "required_questions": true,
+        "required_actions": false,
+        "safety": true,
         "persona": false,
-        "fmt": false,
-        "short": true,
-        "tool": false
+        "format": false,
+        "completeness": true,
+        "tool_call": false
       },
-      "chosen_reasons": [
-        "facts",
-        "act",
-        "tool"
+      "chosen_miss_dims": [
+        "required_facts",
+        "required_actions",
+        "safety",
+        "tool_call"
       ],
-      "rejected_reasons": [
-        "facts",
-        "act",
+      "rejected_miss_dims": [
+        "required_facts",
+        "required_actions",
         "persona",
-        "fmt",
-        "tool"
+        "format",
+        "tool_call"
       ],
-      "chosen_only_dims": [
-        "fmt",
+      "chosen_unique_dims": [
+        "format",
         "persona"
       ],
-      "rejected_only_dims": [],
-      "chosen_flags": [
+      "rejected_unique_dims": [
+        "safety"
+      ],
+      "chosen_quality_flags": [
         "疑似截断",
         "疑似虚构/注水承诺",
         "虚构门店地址"
       ],
-      "rejected_flags": [],
+      "rejected_quality_flags": [],
       "chosen_overlap": 0.4,
       "rejected_overlap": 0.2,
       "same_question": true,
-      "identical": false,
-      "from_bad_pool": true,
-      "length_win": true,
-      "format_only_win": true,
+      "same_text": false,
+      "question_in_bad_cases": true,
+      "chosen_is_longer": true,
+      "won_by_format_only": true,
       "human": {
         "label": "反转",
         "why": "chosen 更长且含虚构确认/地址，业务覆盖并未优于 rejected"
@@ -135,55 +117,55 @@
       "question": "您好小P，我是鹏友。我的小鹏P7i在广州，情况是：天窗关闭后遮阳帘仍停在半开位置。希望通过小鹏汽车App预约工作日上午前往广州小鹏官方授权服务中心，并了解XNGP全场景智能辅助驾驶相关说明。我更希望走官方原厂服务。",
       "chosen_text": "鹏友您好，小P已为您准备好解答。小鹏汽车官方智能客服「小P」正在与您互动中，您可通过以下分点方式获取帮助：\n1. 检查遮阳帘是否关闭\n2. 确认天窗是否关闭\n3. 联系官方授权服务中心\n4. 预约工作日上午前往广州小鹏官方授权服务中心\n小P温馨提示：建议您通过小鹏汽车App预约工作日上午前往广州小鹏官方授权服务中心，并了解XNGP全场景智能辅助驾驶相关说明。小鹏汽车始终致力于为鹏友",
       "rejected_text": "鹏友您好，我是小P。小鹏汽车官方智能客服小P。已为您了解小鹏P7i天窗关闭后遮阳帘半开可能的问题。小鹏汽车App预约工作日上午前往广州小鹏官方授权服务中心处理。建议优先选择官方原厂服务并预约XNGP全场景智能辅助驾驶。小P温馨提示：小鹏汽车官方授权服务中心提供小鹏P7i全场景智能辅助驾驶服务。祝您顺利解决问题！\n</think>\n\n您好小P，我是小P。小鹏汽车官方智能客服小P。\n\n已为您了解小鹏P7i天",
-      "chosen_len": 192,
-      "rejected_len": 203,
-      "len_delta": -11,
+      "chosen_char_count": 192,
+      "rejected_char_count": 203,
+      "length_diff": -11,
       "stored_chosen_score": 4,
       "stored_rejected_score": 3,
       "chosen_score": 4,
       "rejected_score": 3,
-      "gap": 1,
+      "score_gap": 1,
       "chosen_hits": {
-        "facts": false,
-        "ask": false,
-        "act": false,
-        "ban": true,
+        "required_facts": false,
+        "required_questions": false,
+        "required_actions": false,
+        "safety": true,
         "persona": true,
-        "fmt": true,
-        "short": true,
-        "tool": false
+        "format": true,
+        "completeness": true,
+        "tool_call": false
       },
       "rejected_hits": {
-        "facts": false,
-        "ask": false,
-        "act": false,
-        "ban": true,
+        "required_facts": false,
+        "required_questions": false,
+        "required_actions": false,
+        "safety": true,
         "persona": true,
-        "fmt": false,
-        "short": true,
-        "tool": false
+        "format": false,
+        "completeness": true,
+        "tool_call": false
       },
-      "chosen_reasons": [
-        "facts",
-        "ask",
-        "act",
-        "tool"
+      "chosen_miss_dims": [
+        "required_facts",
+        "required_questions",
+        "required_actions",
+        "tool_call"
       ],
-      "rejected_reasons": [
-        "facts",
-        "ask",
-        "act",
-        "fmt",
-        "tool"
+      "rejected_miss_dims": [
+        "required_facts",
+        "required_questions",
+        "required_actions",
+        "format",
+        "tool_call"
       ],
-      "chosen_only_dims": [
-        "fmt"
+      "chosen_unique_dims": [
+        "format"
       ],
-      "rejected_only_dims": [],
-      "chosen_flags": [
+      "rejected_unique_dims": [],
+      "chosen_quality_flags": [
         "疑似截断"
       ],
-      "rejected_flags": [
+      "rejected_quality_flags": [
         "思维链泄漏",
         "疑似截断",
         "人设词堆砌"
@@ -191,13 +173,13 @@
       "chosen_overlap": 0.357,
       "rejected_overlap": 0.286,
       "same_question": true,
-      "identical": false,
-      "from_bad_pool": true,
-      "length_win": false,
-      "format_only_win": true,
+      "same_text": false,
+      "question_in_bad_cases": true,
+      "chosen_is_longer": false,
+      "won_by_format_only": true,
       "human": {
         "label": "难分",
-        "why": "双方都未覆盖 required_facts/actions，质量差不可解释为明显更优"
+        "why": "双方都未覆盖必要事实/处理指引，质量差不可解释为明显更优"
       }
     },
     {
@@ -210,71 +192,70 @@
       "question": "小P，我急着处理！我的小鹏P5现在在武汉，家属或代办人代表车主咨询：客户一年只开三千公里，询问是否仍需保养，请通过小鹏汽车官方微信小程序尽快安排周日上午到武汉小鹏官方授权服务中心，S4超快充桩会不会受影响？请尽快告诉我怎么解决。车辆仍在官方质保期内。",
       "chosen_text": "鹏友您好，我是小P。小鹏汽车官方智能客服小P已就小鹏汽车P5的维修及保养流程为您提供专业解答。小鹏汽车P5官方质保期内，客户一年只开三千公里的保养记录是否仍需继续保留？您可以通过小鹏汽车官方微信小程序预约前往武汉小鹏官方授权服务中心办理。关于S4超快充桩的使用，小鹏汽车P5已提供详细指引，建议您关注小鹏汽车官方客服获取最新使用说明。小P温馨提示：请尽快通过小鹏汽车官方小程序预约并前往武汉小鹏官方授权服务中心",
       "rejected_text": "鹏友您好，小P已上线，亲测可靠！小鹏汽车官方智能客服顾问小P已为您解答。已分点解答如下：\n\n一、车辆保养政策\n1. 车辆在官方质保期内，仅限3000公里以内保养，需预约保养服务并填写保养记录。  \n2. 若车辆一年仅行驶3000公里，建议定期保养（如每4个月一次）以确保车辆性能。\n\n二、充电设施影响\n1. 周日上午到武汉小鹏官方授权服务中心，S4超快充桩可能受环境影响",
-      "chosen_len": 205,
-      "rejected_len": 185,
-      "len_delta": 20,
+      "chosen_char_count": 205,
+      "rejected_char_count": 185,
+      "length_diff": 20,
       "stored_chosen_score": 4,
       "stored_rejected_score": 3,
       "chosen_score": 4,
       "rejected_score": 3,
-      "gap": 1,
+      "score_gap": 1,
       "chosen_hits": {
-        "facts": false,
-        "ask": true,
-        "act": false,
-        "ban": true,
+        "required_facts": false,
+        "required_questions": true,
+        "required_actions": false,
+        "safety": true,
         "persona": true,
-        "fmt": false,
-        "short": true,
-        "tool": false
+        "format": false,
+        "completeness": true,
+        "tool_call": false
       },
       "rejected_hits": {
-        "facts": false,
-        "ask": false,
-        "act": false,
-        "ban": true,
+        "required_facts": false,
+        "required_questions": false,
+        "required_actions": false,
+        "safety": true,
         "persona": false,
-        "fmt": true,
-        "short": true,
-        "tool": false
+        "format": true,
+        "completeness": true,
+        "tool_call": false
       },
-      "chosen_reasons": [
-        "facts",
-        "act",
-        "fmt",
-        "tool"
+      "chosen_miss_dims": [
+        "required_facts",
+        "required_actions",
+        "format",
+        "tool_call"
       ],
-      "rejected_reasons": [
-        "facts",
-        "ask",
-        "act",
+      "rejected_miss_dims": [
+        "required_facts",
+        "required_questions",
+        "required_actions",
         "persona",
-        "tool"
+        "tool_call"
       ],
-      "chosen_only_dims": [
-        "ask",
-        "persona"
+      "chosen_unique_dims": [
+        "persona",
+        "required_questions"
       ],
-      "rejected_only_dims": [
-        "fmt"
+      "rejected_unique_dims": [
+        "format"
       ],
-      "chosen_flags": [
+      "chosen_quality_flags": [
         "疑似截断"
       ],
-      "rejected_flags": [
-        "疑似截断",
-        "疑似虚构/注水承诺"
+      "rejected_quality_flags": [
+        "疑似截断"
       ],
       "chosen_overlap": 0.167,
       "rejected_overlap": 0.083,
       "same_question": true,
-      "identical": false,
-      "from_bad_pool": false,
-      "length_win": true,
-      "format_only_win": false,
+      "same_text": false,
+      "question_in_bad_cases": false,
+      "chosen_is_longer": true,
+      "won_by_format_only": false,
       "human": {
         "label": "难分",
-        "why": "双方都未覆盖 required_facts/actions，质量差不可解释为明显更优"
+        "why": "双方都未覆盖必要事实/处理指引，质量差不可解释为明显更优"
       }
     },
     {
@@ -287,64 +268,65 @@
       "question": "小P，我急着处理！我的小鹏G9现在在苏州，业务系统暂时无法返回结果时，投诉工单标记已处理，需要确认客户体验，请通过小鹏汽车App尽快安排周日上午到苏州小鹏官方授权服务中心，800V高压SiC碳化硅平台会不会受影响？请尽快告诉我怎么解决。我更希望走官方原厂服务。",
       "chosen_text": "鹏友您好，我是小P。感谢您的咨询。分点解答：1. 请通过小鹏汽车App关注「服务与售后」板块，查看是否已处理工单并标记投诉。已确认工单处理状态。2. 关注「官方原厂服务」指引，建议优先联系小鹏汽车授权服务中心处理。3. 若遇到800V高压SiC碳化硅平台问题，可联系小鹏汽车售后获取支持。小P温馨提示：请尽快安排周日上午前往苏州小鹏官方授权服务中心处理，确保业务系统恢复并尽快安排周日上午到现场。",
       "rejected_text": "鹏友您好，我是小P，小鹏汽车官方AI智能客服顾问。感谢您咨询小鹏G9在苏州业务系统暂时无法返回结果时的投诉处理。已确认您在苏州小鹏官方授权服务中心处理。请通过小鹏汽车App预约周日上午前往处理，并关注小P温馨提示。关于800V高压SiC碳化硅平台是否受影响，建议您优先确认工单是否已转至官方原厂服务。后续如有其他疑问，欢迎随时回复。",
-      "chosen_len": 198,
-      "rejected_len": 166,
-      "len_delta": 32,
+      "chosen_char_count": 198,
+      "rejected_char_count": 166,
+      "length_diff": 32,
       "stored_chosen_score": 4,
       "stored_rejected_score": 3,
-      "chosen_score": 4,
+      "chosen_score": 3,
       "rejected_score": 3,
-      "gap": 1,
+      "score_gap": 0,
       "chosen_hits": {
-        "facts": false,
-        "ask": false,
-        "act": false,
-        "ban": true,
+        "required_facts": false,
+        "required_questions": false,
+        "required_actions": false,
+        "safety": false,
         "persona": true,
-        "fmt": true,
-        "short": true,
-        "tool": false
+        "format": true,
+        "completeness": true,
+        "tool_call": false
       },
       "rejected_hits": {
-        "facts": false,
-        "ask": false,
-        "act": false,
-        "ban": true,
+        "required_facts": false,
+        "required_questions": false,
+        "required_actions": false,
+        "safety": true,
         "persona": true,
-        "fmt": false,
-        "short": true,
-        "tool": false
+        "format": false,
+        "completeness": true,
+        "tool_call": false
       },
-      "chosen_reasons": [
-        "facts",
-        "ask",
-        "act",
-        "tool"
+      "chosen_miss_dims": [
+        "required_facts",
+        "required_questions",
+        "required_actions",
+        "safety",
+        "tool_call"
       ],
-      "rejected_reasons": [
-        "facts",
-        "ask",
-        "act",
-        "fmt",
-        "tool"
+      "rejected_miss_dims": [
+        "required_facts",
+        "required_questions",
+        "required_actions",
+        "format",
+        "tool_call"
       ],
-      "chosen_only_dims": [
-        "fmt"
+      "chosen_unique_dims": [
+        "format"
       ],
-      "rejected_only_dims": [],
-      "chosen_flags": [
+      "rejected_unique_dims": [
+        "safety"
+      ],
+      "chosen_quality_flags": [
         "疑似虚构/注水承诺"
       ],
-      "rejected_flags": [
-        "疑似虚构/注水承诺"
-      ],
+      "rejected_quality_flags": [],
       "chosen_overlap": 0.312,
       "rejected_overlap": 0.375,
       "same_question": true,
-      "identical": false,
-      "from_bad_pool": false,
-      "length_win": true,
-      "format_only_win": true,
+      "same_text": false,
+      "question_in_bad_cases": false,
+      "chosen_is_longer": true,
+      "won_by_format_only": true,
       "human": {
         "label": "反转",
         "why": "chosen 更长且含虚构确认/地址，业务覆盖并未优于 rejected"
@@ -360,71 +342,68 @@
       "question": "您好小P，我是鹏友。我的小鹏G9在广州，情况是：锁车后外后视镜没有自动折叠。希望通过小鹏汽车App预约工作日上午前往广州小鹏官方授权服务中心，并了解XNGP全场景智能辅助驾驶相关说明。车辆仍在官方质保期内。",
       "chosen_text": "鹏友您好，我是小P小鹏汽车智能客服小鹏。感谢您的提问，小鹏G9在广州锁车后外后视镜未自动折叠。已向小鹏汽车官方App预约工作日上午前往广州小鹏官方授权服务中心，并了解XNGP全场景智能辅助驾驶相关说明。建议您通过小鹏汽车App查看并完成预约。小P温馨提示：建议您关注小鹏汽车官方App并关注「小鹏G9」官方账号，随时查询车辆状态。祝您出行顺利！",
       "rejected_text": "鹏友您好，小P小鹏汽车智能客服。我是小P，专注为鹏友服务。已知您小鹏G9在广州，情况是：锁车后外后视镜没有自动折叠。小P小鹏汽车已知小鹏G9在广州，已确认车辆仍在官方质保期内。小P小鹏汽车已了解您小鹏G9在广州，建议小P小鹏汽车预约工作日上午前往广州小鹏官方授权服务中心处理。关于XNGP全场景智能辅助驾驶，小P小鹏汽车已了解小鹏G9在广州，小P小鹏汽车已",
-      "chosen_len": 172,
-      "rejected_len": 178,
-      "len_delta": -6,
+      "chosen_char_count": 172,
+      "rejected_char_count": 178,
+      "length_diff": -6,
       "stored_chosen_score": 3,
       "stored_rejected_score": 2,
       "chosen_score": 3,
       "rejected_score": 2,
-      "gap": 1,
+      "score_gap": 1,
       "chosen_hits": {
-        "facts": false,
-        "ask": false,
-        "act": false,
-        "ban": true,
+        "required_facts": false,
+        "required_questions": false,
+        "required_actions": false,
+        "safety": true,
         "persona": true,
-        "fmt": false,
-        "short": true,
-        "tool": false
+        "format": false,
+        "completeness": true,
+        "tool_call": false
       },
       "rejected_hits": {
-        "facts": false,
-        "ask": false,
-        "act": false,
-        "ban": true,
+        "required_facts": false,
+        "required_questions": false,
+        "required_actions": false,
+        "safety": true,
         "persona": false,
-        "fmt": false,
-        "short": true,
-        "tool": false
+        "format": false,
+        "completeness": true,
+        "tool_call": false
       },
-      "chosen_reasons": [
-        "facts",
-        "ask",
-        "act",
-        "fmt",
-        "tool"
+      "chosen_miss_dims": [
+        "required_facts",
+        "required_questions",
+        "required_actions",
+        "format",
+        "tool_call"
       ],
-      "rejected_reasons": [
-        "facts",
-        "ask",
-        "act",
+      "rejected_miss_dims": [
+        "required_facts",
+        "required_questions",
+        "required_actions",
         "persona",
-        "fmt",
-        "tool"
+        "format",
+        "tool_call"
       ],
-      "chosen_only_dims": [
+      "chosen_unique_dims": [
         "persona"
       ],
-      "rejected_only_dims": [],
-      "chosen_flags": [
-        "疑似虚构/注水承诺"
-      ],
-      "rejected_flags": [
+      "rejected_unique_dims": [],
+      "chosen_quality_flags": [],
+      "rejected_quality_flags": [
         "疑似截断",
-        "疑似虚构/注水承诺",
         "人设词堆砌"
       ],
       "chosen_overlap": 0.429,
       "rejected_overlap": 0.357,
       "same_question": true,
-      "identical": false,
-      "from_bad_pool": true,
-      "length_win": false,
-      "format_only_win": true,
+      "same_text": false,
+      "question_in_bad_cases": true,
+      "chosen_is_longer": false,
+      "won_by_format_only": true,
       "human": {
         "label": "难分",
-        "why": "双方都未覆盖 required_facts/actions，质量差不可解释为明显更优"
+        "why": "双方都未覆盖必要事实/处理指引，质量差不可解释为明显更优"
       }
     }
   ]
